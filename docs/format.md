@@ -22,7 +22,12 @@ why they are rejected.
 
 The data module size is PROFILES[profile] * dpi / 600 printer pixels (reliable 4, high-density 3
 at 600 DPI) and must be a whole number unless set explicitly: reliable 2/4/8 px and high-density
--/3/6 px at 300/600/1200 DPI. The module grid is then identical at every supported DPI.
+-/3/6 px at 300/600/1200 DPI. With an explicit module size the stored profile id is 0 (custom)
+unless the size equals the profile's own size at that DPI. The module grid is then the same at every
+supported DPI, except the reliable grid at 1200 DPI, which is 1165 x 1479 modules instead of
+1165 x 1480 (per-element rounding of the data area); it still holds the same 822 codewords, so the
+capacity (153,714 B) is unchanged. The grid stored in the header (grid_cols, grid_rows, grid_x0,
+grid_y0) is authoritative, and the decoder checks it against its own layout.
 
 | Element | 600 DPI value |
 |---|---|
@@ -83,6 +88,14 @@ grid_y0, timestamp (unix, UTC), original_size, payload_size, chunk_offset, chunk
 n_codewords, kdf_iterations, file_id[16], file_sha256[32], chunk_sha256[32], salt[16],
 nonce[12], filename_len, filename[48] (UTF-8, truncated on a character boundary).
 
+File name handling (encoder, v0.1.1): before storing, the name is made valid UTF-8 (bytes that
+cannot be decoded, e.g. from a Latin-1 file name, become `?`) and every non-printable
+character (newline, tab, ...) becomes `_`. It is then cut to at most 48 UTF-8 bytes on a character
+boundary; the encoder warns when a name is cut. The decoder returns the stored name as is.
+When the command-line decoder restores into a directory, it uses only the base name (after the
+last `/` or `\`), maps an empty name, `.` or `..` to `restored.bin`, and refuses to overwrite an
+existing file unless `--force` is given.
+
 The fields are zero-padded to 236 bytes and followed by CRC-32 (big-endian) = 240 bytes,
 split into two 120-byte messages and encoded as RS(240,120) (50 % parity, 60 correctable
 bytes each). The two codewords are byte-interleaved (480 bytes), permuted with
@@ -101,3 +114,12 @@ with 8 x 8 px modules. The decoder tries each copy and finally a bitwise majorit
 
 Note: for encrypted backups the file SHA-256 is still stored in clear, which lets someone
 holding the sheets confirm a guess of the plaintext. Disable it in a future format version if that matters.
+
+## Decoder input files
+
+The reference decoder reads PNG, TIFF, JPEG and other formats supported by Pillow, in any order
+and orientation. Every frame of a multi-page TIFF is treated as a separate scan (reported as
+`file.tif[0]`, `file.tif[1]`, ...). Inputs that cannot be read (missing, not an image, or larger
+than Pillow's hard pixel limit) are reported and skipped; the remaining scans are still decoded.
+Several scans of the same sheet are merged block by block: a block is taken from the first scan
+in which its RS decoding and CRC-32 succeed.

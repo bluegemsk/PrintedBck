@@ -3,6 +3,7 @@
 This note summarises our evaluation of transparent materials (PET/Mylar laser film,
 cellulose acetate, inkjet/OHP transparencies) compared with archival paper and opaque
 synthetic paper for PrintedBck sheets. Retail prices were checked in December 2026.
+The conclusions are unchanged for v0.1.1; see the media summary in the [README](../README.md#printing-scanning-and-media).
 
 ## Conclusion
 
@@ -69,6 +70,8 @@ costs about 5-10x more per sheet.
   (mentioned by the [PaperBack write-up](https://3.14.by/en/read/paperback-paper-backup-timecapsule))
   - a small advantage outweighed by glare, double-pass shadows, pinholes and feeding variation.
   **Keep the 150-300 KB per A4 side target** and treat film as an experiment, not an upgrade.
+  This range matches the PrintedBck profiles `reliable` (153,714 B per A4 side) and
+  `high-density` (273,581 B per A4 side) at 600 DPI with the default 25 % Reed-Solomon parity.
 
 ## 3. Durability and archival longevity
 

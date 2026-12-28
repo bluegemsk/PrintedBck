@@ -14,6 +14,10 @@ and verifies its SHA-256.
 
 ![Sample sheet](docs/images/sample-sheet.png)
 
+**Status: v0.1.1** (see [CHANGELOG.md](CHANGELOG.md)). All tests so far use simulated scans
+(rotation, tilt, perspective, blur, noise, uneven light, smudges, scratches, JPEG). Validation on a
+real printer and scanner is still the next step (see the [roadmap](#roadmap)).
+
 ## Contents
 
 - [Density: what is realistic](#density-what-is-realistic)
@@ -21,9 +25,13 @@ and verifies its SHA-256.
 - [A4 layout](#a4-layout)
 - [Installation](#installation)
 - [Usage](#usage)
+- [Command-line reference](#command-line-reference)
+- [Python API](#python-api)
 - [Printing, scanning and media](#printing-scanning-and-media)
 - [Testing](#testing)
+- [Security notes](#security-notes)
 - [Roadmap](#roadmap)
+- [Changelog and license](#changelog-and-license)
 
 ## Density: what is realistic
 
@@ -54,11 +62,13 @@ Detailed capacity (printedbck info):
 The ECC ratio is configurable: on a reliable sheet `--ecc 0.2` (RS(255,203)) gives 163,578 B (~164 kB),
 the default `--ecc 0.25` (RS(255,191)) 153,714 B and `--ecc 0.3` (RS(255,179)) 143,850 B (~144 kB).
 
-Supported printer resolutions: `--dpi` 300, 600 (default) or 1200. The module grid, and therefore the
-capacity, is the same at every supported DPI (reliable = 2 / 4 / 8 px modules, high-density = 3 / 6 px;
-high-density is not available at 300 DPI because it would need 1.5 px modules, unless you set
-`--module-px` explicitly). Other values are rejected before anything is written, because the fixed page
-elements are rounded to whole pixels and would not land where the decoder expects them.
+Supported printer resolutions: `--dpi` 300, 600 (default) or 1200. The capacity is the same at every
+supported DPI (reliable = 2 / 4 / 8 px modules, high-density = 3 / 6 px; high-density is not available
+at 300 DPI because it would need 1.5 px modules, unless you set `--module-px` explicitly). The module
+grid is the same too, with one exception: the reliable grid at 1200 DPI has 1165 x 1479 modules instead
+of 1165 x 1480 because of per-element rounding, but the number of codewords (822) and the capacity do
+not change. Other DPI values are rejected before anything is written, because the fixed page elements
+are rounded to whole pixels and would not land where the decoder expects them.
 
 ## Architecture
 
@@ -132,18 +142,22 @@ metadata plus everything needed to decode the grid (see [docs/format.md](docs/fo
 
 ## Installation
 
-Requires Python 3.9+.
+Requires Python 3.9+. The package metadata uses `license = "MIT"`, so building needs
+`setuptools>=77` (pip installs a suitable version automatically).
 
 ```bash
 git clone https://github.com/bluegemsk/PrintedBck.git
 cd PrintedBck
 python3 -m venv .venv
 . .venv/bin/activate
-pip install -e ".[test]"
+pip install -e .            # runtime only
+pip install -e ".[test]"    # plus pytest and reedsolo, to run the test suite
 ```
 
-Dependencies: NumPy, Pillow, opencv-python-headless, zstandard, cryptography and reedsolo
-(used to cross-check the built-in vectorised RS codec).
+Runtime dependencies: NumPy, Pillow, opencv-python-headless, zstandard and cryptography.
+The Reed-Solomon codec is built in (vectorised NumPy); reedsolo is only a test dependency, used
+to cross-check that codec. After installation the `printedbck` command is on the PATH;
+`python -m printedbck` works as well.
 
 ## Usage
 
@@ -184,9 +198,11 @@ Other CLI behaviour:
 
 * Unreadable inputs among the scans (a stray text file, a missing file, an image too large for
   Pillow's safety limit) are reported and skipped; decoding continues with the other sheets.
-* User errors (missing input, missing output or PDF directory, invalid `--ecc`, `--dpi` or
-  `--kdf-iterations`) end with a one-line `ERROR: ...` and exit code 2, and are detected before
-  any sheet is written or decoded.
+* User errors (missing input, a missing parent directory of the decode `-o` file, a missing
+  directory for `--pdf`, invalid `--ecc`, `--dpi` or `--kdf-iterations`, an empty password, a
+  profile that does not fit the DPI) end with a one-line `ERROR: ...` on stderr and exit code 2,
+  without a traceback. Parameter and `--pdf` directory errors are detected before any sheet is
+  written. A missing `encode -o` directory is created (including parent directories).
 * File names are stored as single-line UTF-8 (non-printable characters become `_`, undecodable
   bytes `?`) and cut to 48 bytes; a warning is printed when the name is cut. When restoring into a
   directory, only the base name is used and `..`, `.` or an empty name become `restored.bin`.
@@ -194,32 +210,92 @@ Other CLI behaviour:
 * 1200 DPI A4 scans (~139 MP) load without Pillow's decompression-bomb warning; scans beyond
   Pillow's hard limit (~179 MP) are rejected with a hint to crop or lower the resolution.
 
-Example decode output:
+Example decode output (the per-sheet numbers vary slightly between runs of the simulation):
 
 ```
-  scan-2.png: sheet 1/1, rotation 181.5 deg, sync markers 1810/1824, codewords 822,
-  corrected 3556 byte errors in 806 codewords (max 11/codeword), failed blocks 0, header copy 0 (0 fixes), 0.53s
+  scan-2.png: sheet 1/1, rotation 181.5 deg, sync markers 1809/1824, codewords 822,
+  corrected 3524 byte errors in 809 codewords (max 12/codeword), failed blocks 0, header copy 0 (0 fixes), 0.66s
 recovered    : restored.json (1,024,264 B) from 1 sheet(s)
-SHA-256      : d230b8f6...a775  VERIFIED
+original name: demo.json
+SHA-256      : d230b8f6ba4a82c62f57bfe7d9a6b66c7923c1e9deb1c4214f3997d1db73a775  VERIFIED
+corrected    : 3524 byte error(s) in total; 0.7s
 ```
 
 If sheets are missing, the decoder names them (missing sheet(s) 2, 4 of 5); if a sheet has
 unrecoverable blocks it tells you which sheet to rescan. Several scans of the same sheet
 are merged block by block.
 
-Python API:
+## Command-line reference
+
+`printedbck --version` prints the version; `printedbck <command> --help` shows the same options.
+
+### `printedbck encode INPUT -o OUT_DIR [options]`
+
+Writes `OUT_DIR/<name>-sheet-NNN-of-MMM.png` (lossless 1-bit PNG). `OUT_DIR` is created if missing.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `-o`, `--out-dir OUT_DIR` | required | directory for the sheet PNGs |
+| `--profile {reliable,high-density}` | `reliable` | 4 or 3 printer pixels per module at 600 DPI |
+| `--dpi {300,600,1200}` | `600` | printer resolution; other values are rejected |
+| `--module-px N` | profile value | printer pixels per module, overrides the profile (the sheet is then marked `custom` if it differs) |
+| `--ecc RATIO` | `0.25` | Reed-Solomon parity ratio, 0.02-0.6 (0.25 = RS(255,191)) |
+| `--compress {zstd,bzip2,none}` | `zstd` | zstd level 19 or bzip2 level 9; falls back to `none` if compression does not help |
+| `--encrypt` | off | AES-256-GCM; password from `PRINTEDBCK_PASSWORD` or an interactive prompt (asked twice) |
+| `--password PW` | none | encryption password, implies `--encrypt`; must not be empty; visible in the process list, so prefer the prompt or the variable |
+| `--kdf-iterations N` | `600000` | PBKDF2-HMAC-SHA256 iterations, 1-4294967295 |
+| `--name NAME` | input file name | file name stored in the sheet header |
+| `--pdf FILE` | none | also write a print-ready multi-page PDF, page by page (low memory); the directory of `FILE` must exist |
+
+### `printedbck decode IMAGES... -o OUTPUT [options]`
+
+`IMAGES` are scans in any order and orientation: PNG, TIFF (single- or multi-page), JPEG, or other
+formats Pillow can read. Every frame of a multi-page TIFF is decoded.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `-o`, `--output OUTPUT` | required | output file, or an existing directory to restore under the stored file name |
+| `--password PW` | `PRINTEDBCK_PASSWORD` or prompt | password for encrypted backups |
+| `--force` | off | overwrite an existing file when restoring into a directory (an explicit output file is always overwritten) |
+
+When `OUTPUT` is an existing directory, the stored name is reduced to its base name, an empty name,
+`.` or `..` becomes `restored.bin`, and an existing file is not overwritten unless `--force` is given.
+The parent directory of an output file must exist. Exit code 0 on success, 2 on error.
+
+### `printedbck info [options]`
+
+Without `--page`, prints the capacity of the built-in profiles.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--profile {reliable,high-density}` | both | show one profile only |
+| `--dpi {300,600,1200}` | `600` | printer resolution; at 300 DPI `high-density` is listed as not available unless `--module-px` is given |
+| `--module-px N` | profile value | printer pixels per module |
+| `--ecc RATIO` | `0.25` | parity ratio used for the estimate |
+| `--page IMAGES...` | none | decode and print the machine-readable header of scanned sheets; every page of a multi-page TIFF is listed as `[page i/N]`; unreadable or blank pages print `ERROR: ...` and the exit code is 2, the other pages are still shown |
+
+## Python API
 
 ```python
-from printedbck import encode_bytes, encode_file, decode_images, decode_files
+from printedbck import encode_bytes, encode_file, decode_images, decode_files, read_header, read_headers
 
 backup = encode_bytes(open("notes.txt", "rb").read(), "notes.txt", profile="reliable")
 pages = backup.images                    # list of 4961 x 7016 uint8 arrays (0 = black)
-result = decode_images(pages)            # arrays, PIL images or file paths
+result = decode_images(pages)            # arrays, PIL images or file paths (multi-page TIFFs too)
 assert result.data == open("notes.txt", "rb").read()
 
 encode_file("backup.tar", "sheets/", pdf="backup.pdf", profile="high-density", password="...")
 decode_files(["scan1.png", "scan2.png"], "restored.tar", password="...")
+
+hdr, info = read_header("scan1.png")      # (SheetHeader, info dict) of one sheet / the first TIFF page
+for rep in read_headers("scans.tif"):     # every page of a multi-page file: HeaderReport objects
+    print(rep.source, rep.header.sheet_index + 1 if rep.header else rep.error)
 ```
+
+`encode_bytes`, `encode_file` and `plan_backup` accept `profile`, `dpi`, `module_px`, `ecc`,
+`compression`, `password` (`None` = no encryption, `""` raises `ValueError`), `kdf_iterations`,
+`timestamp`, `file_id` and `sync_spacing`.
+Decoding errors raise `DecodeError` (subclasses `MissingSheetsError` and `PasswordError`).
 
 See [examples/demo.py](examples/demo.py) for a complete script (API, simulated damage, CLI).
 
@@ -259,11 +335,13 @@ See [examples/demo.py](examples/demo.py) for a complete script (API, simulated d
 ## Testing
 
 ```bash
-pytest -v
+pip install -e ".[test]"
+pytest -v -W error
 ```
 
-The suite (`pip install -e ".[test]"`, which also installs reedsolo as the reference RS codec)
-runs in about 1-2 minutes (a full 600 DPI A4 sheet encodes in ~0.2 s and decodes in ~0.5-1 s
+The suite has **99 tests**; v0.1.1 passes all of them, with no warnings even under `-W error`.
+It needs the test extra (`pip install -e ".[test]"`, which also installs reedsolo as the
+reference RS codec) and runs in about 1-2 minutes (a full 600 DPI A4 sheet encodes in ~0.2 s and decodes in ~0.5-1 s
 thanks to vectorised NumPy/OpenCV code):
 
 * Reed-Solomon: bit-identical to reedsolo, correction of up to t errors, failure detection.
@@ -281,6 +359,19 @@ thanks to vectorised NumPy/OpenCV code):
   odd file names, page-by-page PDF memory, safe restore names, large scans, profile checks,
   documentation numbers, packaging, and merging duplicate scans with different damaged blocks.
 
+## Security notes
+
+* Encryption is optional AES-256-GCM with a key from PBKDF2-HMAC-SHA256 (600,000 iterations by
+  default, random 16-byte salt and 12-byte nonce). An empty password is rejected.
+* For encrypted backups the SHA-256 of the **original, unencrypted file** is still stored in clear in
+  every sheet header and printed in the human-readable header. Someone holding the sheets can use it
+  to confirm a guess of a known file. An option to omit it is on the [roadmap](#roadmap).
+* File name, sizes, timestamp and compression/encryption settings are also stored in clear.
+* `--password PW` on the command line can be seen by other users in the process list; prefer the
+  interactive prompt or `PRINTEDBCK_PASSWORD`.
+* The decoder restores only the base name stored on the sheet and never writes outside the target
+  directory; it does not overwrite an existing file in a directory without `--force`.
+
 ## Roadmap
 
 1. **Real print/scan campaign** on several laser printers and scanners (300/600/1200 DPI scans),
@@ -293,6 +384,8 @@ thanks to vectorised NumPy/OpenCV code):
 7. Optional printed decoder specification sheet and QR code with the project URL on every sheet.
 8. Option to omit the plaintext SHA-256 from encrypted backups.
 
-## License
+## Changelog and license
+
+Release notes: [CHANGELOG.md](CHANGELOG.md).
 
 MIT - see [LICENSE](LICENSE). Copyright (c) 2026 BLUEGEM.
