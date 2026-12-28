@@ -1,0 +1,84 @@
+# PrintedBck sheet format, version 1
+
+This document specifies everything a decoder needs. All scrambling streams are derived
+from SHA-256 so the format can be re-implemented without this code base.
+
+## Page geometry (A4, defined at 600 DPI, scaled linearly for other DPI)
+
+| Element | 600 DPI value |
+|---|---|
+| Page | 4961 x 7016 px (210 x 297 mm) |
+| Safe margin M | 150 px (6.35 mm) |
+| Fiducial unit U | 24 px (1.016 mm); fiducial = 7U x 7U = 168 px |
+| Quiet zone Q | 2U = 48 px |
+| Fiducial top-left corners | TL (M, M), TR (W-M-7U, M), BR (W-M-7U, H-M-7U), BL (M, H-M-7U) |
+| Text box | x M+7U+Q .. W-M-7U-Q, y M .. M+6*58 (6 lines, 58 px pitch, ~46 px monospace) |
+| Header block | 576 x 20 modules of 8 x 8 px, centred horizontally, top y = max(M+7U+Q, text bottom + Q/2) = 522 |
+| Data area | x M .. W-M, y header bottom + Q .. H-M-7U-Q; the module grid is centred in it |
+| Footer text | between the bottom fiducials |
+
+Fiducial: black 7U square, white 5U square, black 3U core. **The TL fiducial has an extra white
+1U hole in its core**; this resolves 0/90/180/270 degree orientation. The decoder also orders the four
+fiducials clockwise and checks portrait aspect, and as a last resort tries all four
+assignments until a header CRC matches.
+
+Coordinates use the OpenCV pixel-centre convention: the centre of module (r, c) is
+grid_x0 + c*mp + (mp-1)/2, grid_y0 + r*mp + (mp-1)/2.
+
+## Sync markers
+
+A marker is a 5 x 5 module footprint: a white ring of one module around a black 3 x 3 core.
+Marker rows/columns are round(linspace(0, n-5, count)) with count = max(2, ceil((n-5)/S)+1),
+where S is the sync spacing (default 32 modules). Markers are placed at every row/column
+combination; their modules carry no data. The decoder template-matches every marker,
+refits the homography with RANSAC and interpolates the residual displacement bilinearly
+to every module (nonlinear stretch, paper curl, scanner drift).
+
+## Data path per sheet
+
+1. payload = compress(file) [zstd level 19 | bzip2 -9 | none; falls back to none if not smaller],
+   then optionally AES-256-GCM(key = PBKDF2-HMAC-SHA256(password, salt16, iterations),
+   nonce12, AAD = "PBCK" || file_id) with the 16-byte tag appended.
+2. The payload is cut into sheet chunks of capacity = codewords * (k - 4) bytes.
+3. The chunk is zero-padded and split into blocks of k-4 bytes. Each block gets a CRC-32
+   (big-endian) of pack("<HI", sheet_index, block_index) || block.
+4. Each block + CRC is RS(255, k) encoded (GF(2^8), poly 0x11D, generator 2, fcr 0,
+   systematic, parity appended - identical to reedsolo defaults). k = 255 - nsym,
+   nsym = 2*round(255*ecc/2) (ecc 0.25 -> RS(255,191)).
+5. stream = all codewords concatenated, zero-padded to n_slots = floor(data_modules / 8).
+6. Interleave: slots[perm[q]] = stream[q], perm = stable argsort of big-endian uint32 keys
+   taken from keystream("PrintedBck/v1/data/perm/" || n_slots_be32, 4*n_slots).
+7. Whiten: slots ^= keystream("PrintedBck/v1/data/white/" || n_slots_be32, n_slots).
+8. Bits (MSB first) fill the non-marker modules in row-major order; 1 = black.
+
+keystream(label, n) = first n bytes of SHA-256(label || be64(0)) || SHA-256(label || be64(1)) || ...
+
+## Machine-readable header
+
+Fields (little-endian, struct "<4s8B7HqQQQ3I16s32s32s16s12sB48s", 227 bytes):
+
+magic "PBCK", version, flags (bit0 = encrypted), profile (0 custom, 1 reliable,
+2 high-density), compression (0 none, 1 zstd, 2 bzip2), ecc_n, ecc_k, module_px,
+sync_spacing, dpi, sheet_index (0-based), total_sheets, grid_cols, grid_rows, grid_x0,
+grid_y0, timestamp (unix, UTC), original_size, payload_size, chunk_offset, chunk_length,
+n_codewords, kdf_iterations, file_id[16], file_sha256[32], chunk_sha256[32], salt[16],
+nonce[12], filename_len, filename[48] (UTF-8, truncated on a character boundary).
+
+The fields are zero-padded to 236 bytes and followed by CRC-32 (big-endian) = 240 bytes,
+split into two 120-byte messages and encoded as RS(240,120) (50 % parity, 60 correctable
+bytes each). The two codewords are byte-interleaved (480 bytes), permuted with
+keystream("PrintedBck/v1/header/perm") and, for copy c in 0..2, whitened with
+keystream("PrintedBck/v1/header/white/" || byte(c)). Each copy fills a 192 x 20 module region
+(row-major, MSB first); the three copies sit side by side in the 576 x 20 header block printed
+with 8 x 8 px modules. The decoder tries each copy and finally a bitwise majority vote.
+
+## Integrity layers
+
+* RS per codeword (corrects up to nsym/2 byte errors in each codeword),
+* CRC-32 per block (catches mis-corrections and misplaced blocks),
+* SHA-256 per sheet chunk (header field, also printed),
+* SHA-256 of the whole original file (header field, also printed),
+* AES-GCM tag for encrypted payloads.
+
+Note: for encrypted backups the file SHA-256 is still stored in clear, which lets someone
+holding the sheets confirm a guess of the plaintext. Disable it in a future format version if that matters.
