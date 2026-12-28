@@ -1,6 +1,6 @@
 # PrintedBck
 
-**Cold backups of binary files on printed A4 sheets.** PrintedBck compresses a file,
+**Cold backups on printed A4 sheets.** PrintedBck compresses a file,
 optionally encrypts it, protects it with interleaved Reed-Solomon ECC and CRC-32, and
 renders dense black/white module grids that survive an ordinary office laser printer,
 years in a drawer and a flatbed scanner. A dedicated decoder rebuilds the file bit-exactly
