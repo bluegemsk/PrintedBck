@@ -3,6 +3,35 @@
 All notable changes to PrintedBck are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.3] - 2026-12-28
+
+Fixes for findings H1-H4 of the v0.1.2 test report, plus a password-prompt polish and regression
+tests. The sheet format (version 1) and the rendered sheets are unchanged; older sheets decode
+with 0.1.3.
+
+### Fixed
+
+- **H1** A TIFF whose structure is damaged (for example a later page without its `ImageWidth`
+  tag, where Pillow raises `TypeError: Missing dimensions`) no longer ends `decode` with a
+  traceback: `TypeError` and `LookupError` (`KeyError`, `IndexError`) are treated as unreadable
+  input, the file is reported and skipped, and the other scans are used.
+- **H2** Wave tolerance no longer depends on where the wave starts: the second sync-marker pass
+  searches around the prediction corrected by the smooth distortion measured in the first pass,
+  with narrower limits (1.5 modules search, 1.2 modules acceptance). Smooth sideways waves of up
+  to 8 px (1.5 periods, 600 DPI) decode bit-exactly in both profiles at every tested start
+  position, straight or tilted by 3 degrees.
+- **H3** `decode -o` refuses an output file that is one of the input scans (also via a link)
+  before decoding, instead of replacing the scan with the restored file. Restoring into a
+  directory never replaces an input scan either, not even with `--force`.
+- **H4** `pypdfium2>=4.0` (supports Python 3.9+) is part of the `test` extra, so the PDF decode
+  test runs in a standard test install even without `pdftoppm` instead of being skipped.
+- The `GetPassWarning` (typed password may be echoed) is hidden only when standard input is not
+  a terminal; at an interactive terminal it is shown.
+
+### Tests
+
+- 32 new regression tests in `tests/test_regressions_v013.py`; the suite has 183 tests.
+
 ## [0.1.2] - 2026-12-28
 
 Fixes for findings G1-G9 of the v0.1.1 test report, plus regression tests. The sheet format
@@ -104,6 +133,7 @@ Fixes for findings F1-F13 of the v0.1.0 test report, plus regression tests. The 
 - Command-line interface `printedbck encode | decode | info`, Python API, tests with simulated
   scans, `examples/demo.py`, format specification and print media evaluation.
 
+[0.1.3]: https://github.com/bluegemsk/PrintedBck/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/bluegemsk/PrintedBck/compare/c3b4fc8...v0.1.2
 [0.1.1]: https://github.com/bluegemsk/PrintedBck/compare/f877ddf...c3b4fc8
 [0.1.0]: https://github.com/bluegemsk/PrintedBck/commit/f877ddf

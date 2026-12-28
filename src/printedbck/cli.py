@@ -22,7 +22,8 @@ def _prompt(text: str) -> str:
     """getpass() that ends cleanly when there is no terminal and no input (cron, CI, pipes)."""
     try:
         with warnings.catch_warnings():
-            warnings.simplefilter("ignore", getpass.GetPassWarning)
+            if not sys.stdin.isatty():  # no terminal: echo cannot matter, keep stderr clean
+                warnings.simplefilter("ignore", getpass.GetPassWarning)
             return getpass.getpass(text)
     except EOFError:
         print(file=sys.stderr)
@@ -92,6 +93,9 @@ def cmd_decode(args) -> int:
     if not out.is_dir() and not out.parent.is_dir():
         raise CLIError(f"output directory does not exist: {out.parent}")
 
+    if out.is_file() and any(Path(p).exists() and out.samefile(p) for p in args.images):
+        raise CLIError(f"output file {out} is one of the input scans")
+
     def run(pw):
         return decode_images([Path(p) for p in args.images], password=pw, log=lambda s: print("  " + s))
 
@@ -109,6 +113,8 @@ def cmd_decode(args) -> int:
         return 2
     if out.is_dir():
         out = out / _restore_name(res.filename)
+        if out.exists() and any(Path(p).exists() and out.samefile(p) for p in args.images):
+            raise CLIError(f"output file {out} is one of the input scans")
         if out.exists() and not args.force:
             raise CLIError(f"{out} already exists (name taken from the sheet); use --force to overwrite "
                            f"or give an explicit output file with -o")

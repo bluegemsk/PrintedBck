@@ -58,11 +58,13 @@ combination; their modules carry no data. The decoder template-matches every mar
 refits the homography with RANSAC and interpolates the residual displacement bilinearly
 to every module (nonlinear stretch, paper curl, scanner drift).
 
-Reference decoder tolerances (v0.1.2, in modules of the data grid): markers are searched within
-3.0 modules of the fiducial-based prediction, then within 2.5 modules of the first refit; RANSAC
-accepts markers within 3.0 modules of the refitted homography, and a marker is used for the
-residual field if its template score exceeds 0.45 and it lies within 2.5 modules of the refitted
-position. This keeps smooth sideways waves of at least 6 px (1.5 periods over the page height) at
+Reference decoder tolerances (v0.1.3, in modules of the data grid): markers are searched within
+3.0 modules of the fiducial-based prediction, then within 1.5 modules of the first refit plus the
+smooth distortion measured in the first pass (the residual displacement of the found markers,
+median-filtered over the marker grid); RANSAC accepts markers within 3.0 modules of the refitted
+homography, and a marker is used for the residual field if its template score exceeds 0.45 and it
+lies within 1.2 modules of the distortion-corrected prediction. This keeps smooth sideways waves of
+up to 8 px (1.5 periods over the page height, any start position, also with a 3 degree tilt) at
 600 DPI readable for both profiles. These are decoder settings, not part of the format.
 
 ## Data path per sheet

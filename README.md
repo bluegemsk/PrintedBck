@@ -14,7 +14,7 @@ and verifies its SHA-256.
 
 ![Sample sheet](docs/images/sample-sheet.png)
 
-**Status: v0.1.2** (see [CHANGELOG.md](CHANGELOG.md)). All tests so far use simulated scans
+**Status: v0.1.3** (see [CHANGELOG.md](CHANGELOG.md)). All tests so far use simulated scans
 (rotation, tilt, perspective, smooth wave distortion, blur, noise, uneven light, smudges, scratches, JPEG). Validation on a
 real printer and scanner is still the next step (see the [roadmap](#roadmap)).
 
@@ -151,12 +151,13 @@ cd PrintedBck
 python3 -m venv .venv
 . .venv/bin/activate
 pip install -e .            # runtime only
-pip install -e ".[test]"    # plus pytest and reedsolo, to run the test suite
+pip install -e ".[test]"    # plus pytest, reedsolo and pypdfium2, to run the test suite
 ```
 
 Runtime dependencies: NumPy, Pillow (9.3 or newer), opencv-python-headless, zstandard and cryptography.
 The Reed-Solomon codec is built in (vectorised NumPy); reedsolo is only a test dependency, used
-to cross-check that codec. After installation the `printedbck` command is on the PATH;
+to cross-check that codec. pypdfium2 (test extra) renders the generated PDF in the PDF decode
+test when `pdftoppm` (poppler-utils) is not installed, so that test never has to be skipped. After installation the `printedbck` command is on the PATH;
 `python -m printedbck` works as well.
 
 ## Usage
@@ -211,6 +212,8 @@ Other CLI behaviour:
   profile that does not fit the DPI) end with a one-line `ERROR: ...` on stderr and exit code 2,
   without a traceback. Parameter and `--pdf` directory errors are detected before any sheet is
   written. A missing `encode -o` directory is created (including parent directories).
+* `decode -o` refuses an output file that is one of the input scans (also via a hard or symbolic
+  link), and restoring into a directory never replaces an input scan, not even with `--force`.
 * The encoder never overwrites its own input: `--pdf` pointing to the input file (also via a link
   or another spelling of the path) is rejected before any work. The input may be a regular file or
   a pipe (`<(tar c dir)`, FIFO); a directory is rejected.
@@ -272,7 +275,7 @@ formats Pillow can read. Every frame of a multi-page TIFF is decoded.
 |---|---|---|
 | `-o`, `--output OUTPUT` | required | output file, or an existing directory to restore under the stored file name (`OUTPUT/` with a trailing slash must be an existing directory) |
 | `--password PW` | `PRINTEDBCK_PASSWORD` or prompt | password for encrypted backups |
-| `--force` | off | overwrite an existing file when restoring into a directory (an explicit output file is always overwritten) |
+| `--force` | off | overwrite an existing file when restoring into a directory (an explicit output file is overwritten, unless it is one of the input scans) |
 
 When `OUTPUT` is an existing directory, the stored name is reduced to its base name, an empty name,
 `.` or `..` becomes `restored.bin`, and an existing file is not overwritten unless `--force` is given.
@@ -355,9 +358,9 @@ pip install -e ".[test]"
 pytest -v -W error
 ```
 
-The suite has **151 tests**; v0.1.2 passes all of them, with no warnings even under `-W error`.
+The suite has **183 tests**; v0.1.3 passes all of them, with no warnings even under `-W error`.
 It needs the test extra (`pip install -e ".[test]"`, which also installs reedsolo as the
-reference RS codec) and runs in about 1-2 minutes (a full 600 DPI A4 sheet encodes in ~0.2 s and decodes in ~0.5-1 s
+reference RS codec and pypdfium2 for the PDF decode test) and runs in about 1-2 minutes (a full 600 DPI A4 sheet encodes in ~0.2 s and decodes in ~0.5-1 s
 thanks to vectorised NumPy/OpenCV code):
 
 * Reed-Solomon: bit-identical to reedsolo, correction of up to t errors, failure detection.
@@ -381,6 +384,12 @@ thanks to vectorised NumPy/OpenCV code):
   substitution, `--encrypt` without a terminal, crafted invalid headers and wrong compression ids,
   empty arrays, the warning about old sheets, and a multi-page PDF rendered back to 600 DPI
   (pdftoppm or pypdfium2) and decoded bit-exactly.
+* Regression tests for every finding of the v0.1.2 test report (`tests/test_regressions_v013.py`):
+  a TIFF whose structure makes Pillow raise `TypeError` is skipped while the valid scans restore
+  the file, smooth sideways waves of 6 and 8 px at three start positions (straight and tilted by
+  3 degrees) for both profiles, `decode -o` pointing to an input scan (same path, hard link, or a
+  directory restore onto the scan, also with `--force`), pypdfium2 available and the PDF decode
+  test run through pypdfium2, and no `GetPassWarning` when there is no terminal.
 
 ## Security notes
 

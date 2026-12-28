@@ -271,8 +271,14 @@ def _clean_field(rx: np.ndarray, ry: np.ndarray, tol: float):
 
 
 def refine_with_markers(img: np.ndarray, H: np.ndarray, layout: Layout,
-                        search=(3.0, 2.5), min_score: float = 0.45):
+                        search=(3.0, 1.5), min_score: float = 0.45):
     """Locate the sync markers, refit the homography and build a residual field.
+
+    Two passes: the first searches widely (3.0 modules) around the fiducial-based prediction.
+    The smooth distortion measured there (residual field OX, OY) is added to the prediction of
+    the narrower second pass (1.5 modules), so markers on a wavy page are still found near the
+    centre of the search window.  A marker is accepted if it lies within 1.2 modules of that
+    distortion-corrected prediction.
 
     Returns (H_refined, Field, markers_found, markers_total).
     """
@@ -288,8 +294,11 @@ def refine_with_markers(img: np.ndarray, H: np.ndarray, layout: Layout,
     FX = np.full(CX.shape, np.nan)
     FY = np.full(CX.shape, np.nan)
     SC = np.zeros(CX.shape)
+    OX = np.zeros(CX.shape)
+    OY = np.zeros(CX.shape)
     for p, R in enumerate(search):
         PX, PY = apply_h(H, CX, CY)
+        PX, PY = PX + OX, PY + OY
         r = R * s
         FX[:] = np.nan
         FY[:] = np.nan
@@ -326,9 +335,13 @@ def refine_with_markers(img: np.ndarray, H: np.ndarray, layout: Layout,
             H2, _ = cv2.findHomography(src, dst, cv2.RANSAC, max(1.0, 3.0 * s))
             if H2 is not None:
                 H = H2
+        QX, QY = apply_h(H, CX, CY)
+        OX = np.where(good, FX - QX, np.nan)
+        OY = np.where(good, FY - QY, np.nan)
+        OX, OY = _clean_field(OX, OY, 0.75 * s)
     PX, PY = apply_h(H, CX, CY)
     rx, ry = FX - PX, FY - PY
-    valid = (SC > min_score) & (np.hypot(rx, ry) < 2.5 * s)
+    valid = (SC > min_score) & (np.hypot(rx - OX, ry - OY) < 1.2 * s)
     rx[~valid] = np.nan
     ry[~valid] = np.nan
     rx, ry = _clean_field(rx, ry, 0.5 * s)

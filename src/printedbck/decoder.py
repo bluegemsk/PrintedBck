@@ -176,8 +176,8 @@ def _locate_header(gray: np.ndarray):
 
 #: Errors that make one input (or one frame of it) unreadable without making the others
 #: unusable.  Damaged image files raise a variety of these from Pillow and its codecs.
-LOAD_ERRORS = (DecodeError, OSError, ValueError, EOFError, SyntaxError, struct.error, IndexError,
-               Image.DecompressionBombError)
+LOAD_ERRORS = (DecodeError, OSError, ValueError, EOFError, SyntaxError, struct.error, LookupError,
+               TypeError, Image.DecompressionBombError)
 
 
 @contextmanager
