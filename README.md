@@ -14,7 +14,7 @@ and verifies its SHA-256.
 
 ![Sample sheet](docs/images/sample-sheet.png)
 
-**Status: v0.1.3** (see [CHANGELOG.md](CHANGELOG.md)). All tests so far use simulated scans
+**Status: v0.1.4** (see [CHANGELOG.md](CHANGELOG.md)). All tests so far use simulated scans
 (rotation, tilt, perspective, smooth wave distortion, blur, noise, uneven light, smudges, scratches, JPEG). Validation on a
 real printer and scanner is still the next step (see the [roadmap](#roadmap)).
 
@@ -358,7 +358,7 @@ pip install -e ".[test]"
 pytest -v -W error
 ```
 
-The suite has **183 tests**; v0.1.3 passes all of them, with no warnings even under `-W error`.
+The suite has **191 tests**; v0.1.4 passes all of them, with no warnings even under `-W error`.
 It needs the test extra (`pip install -e ".[test]"`, which also installs reedsolo as the
 reference RS codec and pypdfium2 for the PDF decode test) and runs in about 1-2 minutes (a full 600 DPI A4 sheet encodes in ~0.2 s and decodes in ~0.5-1 s
 thanks to vectorised NumPy/OpenCV code):
@@ -390,6 +390,11 @@ thanks to vectorised NumPy/OpenCV code):
   3 degrees) for both profiles, `decode -o` pointing to an input scan (same path, hard link, or a
   directory restore onto the scan, also with `--force`), pypdfium2 available and the PDF decode
   test run through pypdfium2, and no `GetPassWarning` when there is no terminal.
+* Regression tests for both findings of the v0.1.3 test report (`tests/test_regressions_v014.py`):
+  the good pages before a structurally damaged page of a multi-page TIFF are decoded and restore
+  the file (decode, `read_headers()` and `info --page`), and `encode --encrypt` / `decode` end
+  with a clean error instead of a traceback when a password is needed and standard input is
+  closed.
 
 ## Security notes
 

@@ -3,6 +3,26 @@
 All notable changes to PrintedBck are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.4] - 2026-12-28
+
+Fixes for the two low-severity findings I1 and I2 of the v0.1.3 test report, with regression
+tests. The sheet format (version 1) and the rendered sheets are unchanged; older sheets decode
+with 0.1.4.
+
+### Fixed
+
+- **I1** A multi-page TIFF with a structurally damaged later page (for example a page without its
+  `ImageWidth` tag) no longer discards the good pages before it. When counting the pages fails,
+  the decoder counts the pages up to and including the first bad one; the good pages before it
+  are decoded and used, the damaged page is reported with its index (`file.tif[n]`), and pages
+  after it stay unreachable because each TIFF page points to the next. The same applies to an
+  opened multi-page PIL image, to `read_headers()` and to `info --page`.
+- **I2** When a password is needed but not given and the program was started with standard input
+  closed (`sys.stdin` is `None`, for example under some service managers or with `<&-`),
+  `encode --encrypt` and `decode` no longer end with an `AttributeError` traceback. They end
+  like with standard input from `/dev/null`: exit code 2 and an `ERROR:` message asking for the
+  password (`PRINTEDBCK_PASSWORD` or `--password`).
+
 ## [0.1.3] - 2026-12-28
 
 Fixes for findings H1-H4 of the v0.1.2 test report, plus a password-prompt polish and regression
@@ -133,6 +153,7 @@ Fixes for findings F1-F13 of the v0.1.0 test report, plus regression tests. The 
 - Command-line interface `printedbck encode | decode | info`, Python API, tests with simulated
   scans, `examples/demo.py`, format specification and print media evaluation.
 
+[0.1.4]: https://github.com/bluegemsk/PrintedBck/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/bluegemsk/PrintedBck/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/bluegemsk/PrintedBck/compare/c3b4fc8...v0.1.2
 [0.1.1]: https://github.com/bluegemsk/PrintedBck/compare/f877ddf...c3b4fc8

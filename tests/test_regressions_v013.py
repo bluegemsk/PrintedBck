@@ -46,7 +46,7 @@ def test_h1_tiff_with_damaged_imagewidth_is_skipped(tmp_path):
 
     res = decode_images([bad, scan])
     assert res.data == data and res.sha256 == sha(data)
-    assert [label for label, _ in res.errors] == ["damaged.tif"]
+    assert [label for label, _ in res.errors] == ["damaged.tif[1]"]  # page 0 is read, the damaged page 1 is reported
 
     out = tmp_path / "restored.bin"
     r = run_cli("decode", bad, scan, "-o", out)

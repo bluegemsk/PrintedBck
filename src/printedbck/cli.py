@@ -18,14 +18,24 @@ class CLIError(Exception):
     """A user error reported as 'ERROR: ...' with exit code 2."""
 
 
+def _stdin_is_tty() -> bool:
+    """True only if standard input is an interactive terminal.  sys.stdin is None when the
+    program was started with standard input closed (some service managers, '<&-' in a shell)."""
+    try:
+        return sys.stdin is not None and sys.stdin.isatty()
+    except (AttributeError, ValueError, OSError):  # closed or detached standard input
+        return False
+
+
 def _prompt(text: str) -> str:
-    """getpass() that ends cleanly when there is no terminal and no input (cron, CI, pipes)."""
+    """getpass() that ends cleanly when there is no terminal and no input (cron, CI, pipes,
+    closed standard input)."""
     try:
         with warnings.catch_warnings():
-            if not sys.stdin.isatty():  # no terminal: echo cannot matter, keep stderr clean
+            if not _stdin_is_tty():  # no terminal: echo cannot matter, keep stderr clean
                 warnings.simplefilter("ignore", getpass.GetPassWarning)
             return getpass.getpass(text)
-    except EOFError:
+    except (EOFError, AttributeError, ValueError, OSError):  # no input, or stdin is None/closed
         print(file=sys.stderr)
         raise CLIError("no password given; set PRINTEDBCK_PASSWORD or use --password") from None
 
@@ -104,7 +114,7 @@ def cmd_decode(args) -> int:
         try:
             res = run(args.password or os.environ.get("PRINTEDBCK_PASSWORD"))
         except PasswordError as exc:
-            if args.password or not sys.stdin.isatty():
+            if args.password or not _stdin_is_tty():
                 raise
             print(str(exc))
             res = run(_prompt("Password: "))

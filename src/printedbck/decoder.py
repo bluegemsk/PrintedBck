@@ -199,11 +199,31 @@ def _too_large(exc) -> DecodeError:
                        f"scan at a lower resolution (600-1200 DPI is enough)")
 
 
+def _count_frames(im: Image.Image) -> int:
+    """Number of frames of an opened image.  Counting visits every page, so a structurally
+    damaged later page makes it fail; then count the pages up to (and including) the first
+    bad one, so that the good pages before it are still read and the bad one is reported."""
+    try:
+        return max(1, int(getattr(im, "n_frames", 1)))
+    except Image.DecompressionBombError:
+        raise
+    except LOAD_ERRORS:  # page list is damaged: count up to the first bad page
+        n = 0
+        try:
+            while True:
+                im.seek(n)
+                n += 1
+        except Image.DecompressionBombError:
+            raise
+        except LOAD_ERRORS:
+            return n + 1
+
+
 def _frame_count(path: Path) -> int:
     """Number of frames (pages) in an image file, read before any page is decoded."""
     try:
         with _quiet_open(path) as im:
-            return max(1, int(getattr(im, "n_frames", 1)))
+            return _count_frames(im)
     except Image.DecompressionBombError as exc:
         raise _too_large(exc) from exc
 
@@ -258,7 +278,10 @@ def iter_frames(item, label=None):
     elif isinstance(item, Image.Image):
         base = label or "<image>"
         try:
-            count = max(1, int(getattr(item, "n_frames", 1)))
+            count = _count_frames(item)
+        except Image.DecompressionBombError as exc:
+            yield base, None, _err(_too_large(exc))
+            return
         except LOAD_ERRORS as exc:
             yield base, None, _err(exc)
             return
