@@ -3,7 +3,26 @@
 This document specifies everything a decoder needs. All scrambling streams are derived
 from SHA-256 so the format can be re-implemented without this code base.
 
-## Page geometry (A4, defined at 600 DPI, scaled linearly for other DPI)
+## Page geometry (A4, defined at 600 DPI)
+
+Supported printer resolutions are exactly **300, 600, 1200** DPI (`SUPPORTED_DPI`); encoders must not
+produce sheets at other resolutions. Geometry is **not** scaled linearly as a whole: every fixed element
+is converted separately as
+
+    px(v600) = max(1, round(v600 * dpi / 600))
+
+(the fiducial unit U and the header module are additionally at least 2 px), where `round` is
+**round half to even** (Python's `round()`, IEEE 754 default; e.g. round(2.5) = 2, round(3.5) = 4).
+Page width/height are round(210 / 25.4 * dpi) and round(297 / 25.4 * dpi) with the same rule, and the
+same rule is used everywhere else this document writes `round(...)` (marker positions, nsym).
+A decoder locates the header in 600 DPI coordinates; at 300 and 1200 DPI all fixed elements are
+exact multiples/halves of the 600 DPI values, so the header lands within 0.13 modules of its
+expected position. At other resolutions per-element rounding accumulates to many modules, which is
+why they are rejected.
+
+The data module size is PROFILES[profile] * dpi / 600 printer pixels (reliable 4, high-density 3
+at 600 DPI) and must be a whole number unless set explicitly: reliable 2/4/8 px and high-density
+-/3/6 px at 300/600/1200 DPI. The module grid is then identical at every supported DPI.
 
 | Element | 600 DPI value |
 |---|---|

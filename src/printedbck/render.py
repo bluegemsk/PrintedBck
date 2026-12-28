@@ -78,10 +78,34 @@ def save_png(page: np.ndarray, path, dpi: int) -> Path:
     return path
 
 
+class PdfPageWriter:
+    """Write a multi-page PDF one page at a time.
+
+    Pillow materialises every image passed in ``append_images`` (a generator included), which
+    costs ~33 MB per 600 DPI A4 sheet.  Appending each page to the file (``append=True``)
+    keeps memory flat: only the current page is held.
+    """
+
+    def __init__(self, path, dpi: int):
+        self.path = Path(path)
+        self.dpi = int(dpi)
+        self.pages = 0
+
+    def add(self, page) -> None:
+        img = page if isinstance(page, Image.Image) else to_bilevel_image(page, self.dpi)
+        img.save(self.path, format="PDF", append=self.pages > 0, resolution=float(self.dpi))
+        self.pages += 1
+
+    def close(self) -> Path:
+        if not self.pages:
+            raise ValueError("no pages")
+        return self.path
+
+
 def save_pdf(images, path, dpi: int) -> Path:
-    path = Path(path)
-    images = list(images)
-    if not images:
-        raise ValueError("no pages")
-    images[0].save(path, format="PDF", save_all=True, append_images=images[1:], resolution=float(dpi))
-    return path
+    """Save pages (uint8 arrays or PIL images, any iterable) as a PDF without holding them all."""
+    writer = PdfPageWriter(path, dpi)
+    for img in images:
+        writer.add(img)
+        del img  # do not keep the previous page alive while the next one is produced
+    return writer.close()

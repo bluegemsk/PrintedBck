@@ -1,6 +1,5 @@
 """Simulated print/scan degradations - every case must restore the file bit-exactly."""
 import cv2
-import numpy as np
 import pytest
 
 from printedbck import decode_images

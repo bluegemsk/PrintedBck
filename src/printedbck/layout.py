@@ -9,6 +9,11 @@ import numpy as np
 A4_MM = (210.0, 297.0)
 #: Built-in profiles: printer pixels per data module at 600 DPI.
 PROFILES = {"reliable": 4, "high-density": 3}
+#: Printer resolutions the encoder accepts.  Fixed elements are defined at 600 DPI and
+#: rounded per element, so only these values keep the header where the decoder expects
+#: it (see docs/format.md).  Layout itself accepts a wider range so that any sheet that
+#: was ever written can still be read.
+SUPPORTED_DPI = (300, 600, 1200)
 HEADER_COLS = 576
 HEADER_ROWS = 20
 HEADER_COPIES = 3
@@ -17,6 +22,13 @@ DEFAULT_SYNC_SPACING = 32
 TEXT_LINES = 6
 RS_N = 255
 CRC_BYTES = 4
+
+
+def check_dpi(dpi) -> int:
+    """Raise ValueError unless dpi is one of SUPPORTED_DPI (encoder / capacity side)."""
+    if dpi not in SUPPORTED_DPI:
+        raise ValueError(f"dpi must be one of {SUPPORTED_DPI}")
+    return int(dpi)
 
 
 def _px(v600: float, scale: float) -> int:
@@ -137,7 +149,11 @@ def profile_layout(profile: str = "reliable", dpi: int = 600, module_px=None,
     if profile not in PROFILES:
         raise ValueError(f"unknown profile {profile!r} (choose from {', '.join(PROFILES)})")
     if module_px is None:
-        module_px = max(1, int(round(PROFILES[profile] * dpi / 600)))
+        if (PROFILES[profile] * dpi) % 600 != 0:
+            raise ValueError(
+                f"profile {profile!r} needs {PROFILES[profile] * dpi / 600:g} printer pixels per module at "
+                f"{dpi} DPI; choose another DPI or give --module-px / module_px explicitly")
+        module_px = PROFILES[profile] * dpi // 600
     return Layout(dpi=dpi, module_px=module_px, sync_spacing=sync_spacing)
 
 

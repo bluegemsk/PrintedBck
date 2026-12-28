@@ -1,16 +1,9 @@
 import hashlib
 import os
-import subprocess
-import sys
-from pathlib import Path
 
 from PIL import Image
 
-
-def run(*args, cwd=None):
-    r = subprocess.run([sys.executable, "-m", "printedbck", *map(str, args)], capture_output=True, text=True,
-                       cwd=cwd, timeout=300)
-    return r
+from conftest import run_cli as run
 
 
 def test_info():

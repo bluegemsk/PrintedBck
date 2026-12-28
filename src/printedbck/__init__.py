@@ -6,9 +6,9 @@ fiducials, an internal sync grid and a strongly protected sheet header.
 """
 from .constants import FORMAT_VERSION, PROJECT_URL
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
-from .layout import Capacity, Layout, PROFILES, capacity, profile_layout  # noqa: E402
+from .layout import SUPPORTED_DPI, Capacity, Layout, PROFILES, capacity, profile_layout  # noqa: E402
 from .encoder import EncodedBackup, encode_bytes, encode_file, plan_backup  # noqa: E402
 from .decoder import (  # noqa: E402
     DecodeError,
@@ -19,12 +19,13 @@ from .decoder import (  # noqa: E402
     decode_images,
     decode_page,
     read_header,
+    read_headers,
 )
 
 __all__ = [
     "FORMAT_VERSION", "PROJECT_URL", "__version__",
-    "Capacity", "Layout", "PROFILES", "capacity", "profile_layout",
+    "SUPPORTED_DPI", "Capacity", "Layout", "PROFILES", "capacity", "profile_layout",
     "EncodedBackup", "encode_bytes", "encode_file", "plan_backup",
     "DecodeError", "DecodeResult", "MissingSheetsError", "PasswordError",
-    "decode_files", "decode_images", "decode_page", "read_header",
+    "decode_files", "decode_images", "decode_page", "read_header", "read_headers",
 ]

@@ -51,7 +51,14 @@ Detailed capacity (printedbck info):
 | **recoverable payload** | **153,714 B (150.1 KiB)** | **273,581 B (267.2 KiB)** |
 | correctable damage | 32 bytes in every codeword, ~26 kB/sheet when spread | ~46 kB/sheet when spread |
 
-The ECC ratio is configurable (--ecc 0.2 gives ~168 kB on a reliable sheet, --ecc 0.3 ~146 kB).
+The ECC ratio is configurable: on a reliable sheet `--ecc 0.2` (RS(255,203)) gives 163,578 B (~164 kB),
+the default `--ecc 0.25` (RS(255,191)) 153,714 B and `--ecc 0.3` (RS(255,179)) 143,850 B (~144 kB).
+
+Supported printer resolutions: `--dpi` 300, 600 (default) or 1200. The module grid, and therefore the
+capacity, is the same at every supported DPI (reliable = 2 / 4 / 8 px modules, high-density = 3 / 6 px;
+high-density is not available at 300 DPI because it would need 1.5 px modules, unless you set
+`--module-px` explicitly). Other values are rejected before anything is written, because the fixed page
+elements are rounded to whole pixels and would not land where the decoder expects them.
 
 ## Architecture
 
@@ -149,6 +156,8 @@ printedbck encode backup.tar -o sheets/ --pdf backup.pdf
 
 # denser, encrypted (password prompt; or --password / PRINTEDBCK_PASSWORD)
 printedbck encode keys.kdbx -o sheets/ --profile high-density --encrypt
+# non-interactive: the variable is only used together with --encrypt
+PRINTEDBCK_PASSWORD="$BACKUP_PW" printedbck encode keys.kdbx -o sheets/ --encrypt
 
 # custom geometry / ECC
 printedbck encode data.bin -o sheets/ --dpi 600 --module-px 5 --ecc 0.30 --compress bzip2
@@ -158,7 +167,32 @@ printedbck info --page scans/page1.png
 
 # restore: scans in any order / orientation, PNG, TIFF (also multi-page) or JPEG
 printedbck decode scans/*.tif -o restored.tar
+# restore into a directory under the name stored on the sheet (never overwrites without --force)
+printedbck decode scans/*.tif -o restored/
 ```
+
+Encryption and passwords:
+
+* `--password` implies `--encrypt`. An **empty** password (`--password ""`, e.g. from an unset shell
+  variable, or an empty `PRINTEDBCK_PASSWORD`) is an error - it never silently produces an
+  unencrypted backup.
+* `PRINTEDBCK_PASSWORD` alone **does not enable encryption**: without `--encrypt` (or `--password`)
+  the backup is written unencrypted. When encrypting, it replaces the interactive prompt; when
+  decoding, it is used as the password.
+
+Other CLI behaviour:
+
+* Unreadable inputs among the scans (a stray text file, a missing file, an image too large for
+  Pillow's safety limit) are reported and skipped; decoding continues with the other sheets.
+* User errors (missing input, missing output or PDF directory, invalid `--ecc`, `--dpi` or
+  `--kdf-iterations`) end with a one-line `ERROR: ...` and exit code 2, and are detected before
+  any sheet is written or decoded.
+* File names are stored as single-line UTF-8 (non-printable characters become `_`, undecodable
+  bytes `?`) and cut to 48 bytes; a warning is printed when the name is cut. When restoring into a
+  directory, only the base name is used and `..`, `.` or an empty name become `restored.bin`.
+* `--pdf` is written page by page, so memory stays flat (about one sheet) for any number of sheets.
+* 1200 DPI A4 scans (~139 MP) load without Pillow's decompression-bomb warning; scans beyond
+  Pillow's hard limit (~179 MP) are rejected with a hint to crop or lower the resolution.
 
 Example decode output:
 
@@ -228,7 +262,8 @@ See [examples/demo.py](examples/demo.py) for a complete script (API, simulated d
 pytest -v
 ```
 
-43 tests run in about 30 s (a full 600 DPI A4 sheet encodes in ~0.2 s and decodes in ~0.5-1 s
+The suite (`pip install -e ".[test]"`, which also installs reedsolo as the reference RS codec)
+runs in about 1-2 minutes (a full 600 DPI A4 sheet encodes in ~0.2 s and decodes in ~0.5-1 s
 thanks to vectorised NumPy/OpenCV code):
 
 * Reed-Solomon: bit-identical to reedsolo, correction of up to t errors, failure detection.
@@ -240,6 +275,11 @@ thanks to vectorised NumPy/OpenCV code):
   shift + uneven illumination, black smudges and white scratches over the data, a combined chain
   (smudges + 180 degrees + tilt/perspective + blur/noise + JPEG) and high-density variants.
 * Capacity assertions (150-210 kB reliable, 250-360 kB high-density) and CLI smoke tests.
+* Regression tests for every finding of the v0.1.0 test report (`tests/test_regressions.py`):
+  round trips at 300/600/1200 DPI, rejected DPI values, multi-page TIFF (decode and `info --page`),
+  empty passwords, unreadable files among scans, blank pages in `info --page`, clean CLI errors,
+  odd file names, page-by-page PDF memory, safe restore names, large scans, profile checks,
+  documentation numbers, packaging, and merging duplicate scans with different damaged blocks.
 
 ## Roadmap
 

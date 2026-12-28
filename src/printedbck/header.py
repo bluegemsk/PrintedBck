@@ -28,7 +28,8 @@ MAX_NAME = 48
 assert FIELDS_SIZE <= _BODY and COPY_BYTES == 2 * _RS.n
 
 
-def _truncate_name(name: str) -> bytes:
+def truncate_name(name: str) -> bytes:
+    """UTF-8 bytes of name, cut on a character boundary to at most MAX_NAME bytes."""
     raw = name.encode("utf-8")
     while len(raw) > MAX_NAME:
         name = name[:-1]
@@ -68,7 +69,7 @@ class SheetHeader:
     version: int = FORMAT_VERSION
 
     def pack(self) -> bytes:
-        name = _truncate_name(self.filename)
+        name = truncate_name(self.filename)
         body = struct.pack(
             _FMT, MAGIC, self.version, 1 if self.encrypted else 0, self.profile, self.compression,
             self.ecc_n, self.ecc_k, self.module_px, self.sync_spacing,

@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import time
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image, ImageSequence
+from PIL import Image
 
 from . import pipeline
 from .constants import COMPRESSION_NAMES, PROFILE_NAMES
@@ -86,6 +87,13 @@ class DecodeResult:
 
 
 def _locate(gray: np.ndarray):
+    try:
+        return _locate_header(gray)
+    except DetectionError as exc:  # no / ambiguous fiducials: a page problem, not a bug
+        raise DecodeError(str(exc)) from exc
+
+
+def _locate_header(gray: np.ndarray):
     fids = find_fiducials(gray)
     orders = orientation_candidates(fids)
     H0 = homography_from_fiducials(_BASE, orders[0])
@@ -121,19 +129,76 @@ def _locate(gray: np.ndarray):
     raise DecodeError("machine-readable header could not be decoded")
 
 
+#: Errors that make one input unreadable without making the others unusable.
+LOAD_ERRORS = (DecodeError, OSError, Image.DecompressionBombError)
+
+
+def _open_frame(path: Path, n: int):
+    """Open path, go to frame n and return (frame count, grey array).
+
+    Pillow warns above Image.MAX_IMAGE_PIXELS (~89 MP) and refuses twice that.  A4 at
+    1200 DPI is ~139 MP, so the warning is silenced here (locally, never globally); images
+    beyond Pillow's hard limit raise a DecodeError with a hint instead of a traceback.
+    """
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+            with Image.open(path) as im:
+                count = getattr(im, "n_frames", 1)
+                if n:
+                    im.seek(n)
+                return count, _pil_gray(im)
+    except Image.DecompressionBombError as exc:
+        raise DecodeError(f"image too large to load safely ({exc}); crop the scan to the sheet or "
+                          f"scan at a lower resolution (600-1200 DPI is enough)") from exc
+
+
 def _load(item, label=None):
-    """Yield (label, grey array) for a path (multi-frame TIFF aware), PIL image or array."""
+    """Yield (label, grey array) for a path (every frame of a multi-page TIFF), PIL image or array.
+
+    Only one frame is held in memory at a time.
+    """
     if isinstance(item, (str, Path)):
         path = Path(item)
-        with Image.open(path) as im:
-            frames = list(ImageSequence.Iterator(im))
-            for n, fr in enumerate(frames):
-                name = path.name if len(frames) == 1 else f"{path.name}[{n}]"
-                yield name, _pil_gray(fr)
+        count, gray = _open_frame(path, 0)
+        for n in range(count):
+            if n:
+                _, gray = _open_frame(path, n)
+            yield (path.name if count == 1 else f"{path.name}[{n}]"), gray
+            gray = None
     elif isinstance(item, Image.Image):
-        yield label or "<image>", _pil_gray(item)
+        count = getattr(item, "n_frames", 1)
+        base = label or "<image>"
+        for n in range(count):
+            if count > 1:
+                item.seek(n)
+            yield (base if count == 1 else f"{base}[{n}]"), _pil_gray(item)
     else:
         yield label or "<array>", to_gray(item)
+
+
+def _item_label(item, label=None) -> str:
+    if isinstance(item, (str, Path)):
+        return Path(item).name or str(item)
+    return label or ("<image>" if isinstance(item, Image.Image) else "<array>")
+
+
+def iter_frames(item, label=None):
+    """Yield (label, grey array | None, error message | None) for every frame of item.
+
+    Unreadable inputs (missing file, not an image, too large) yield one entry with an
+    error instead of raising, so that a batch can go on with the remaining scans.
+    """
+    gen = _load(item, label)
+    while True:
+        try:
+            name, gray = next(gen)
+        except StopIteration:
+            return
+        except LOAD_ERRORS as exc:
+            yield _item_label(item, label), None, str(exc) or type(exc).__name__
+            return
+        yield name, gray, None
 
 
 def _pil_gray(im: Image.Image) -> np.ndarray:
@@ -144,22 +209,53 @@ def _pil_gray(im: Image.Image) -> np.ndarray:
     return np.asarray(im.convert("L"), dtype=np.uint8).copy()
 
 
+def _header_of(gray: np.ndarray) -> tuple:
+    hdr, info, _, order, _ = _locate(gray)
+    return hdr, dict(info, rotation=rotation_degrees(order))
+
+
+@dataclass
+class HeaderReport:
+    source: str                          # file name, with [n] for frames of a multi-page file
+    header: SheetHeader | None = None
+    info: dict | None = None
+    error: str | None = None
+
+
+def read_headers(image) -> list:
+    """Decode the header of every page/frame of image: list of HeaderReport (never raises
+    for unreadable pages; their error is reported instead)."""
+    out = []
+    for label, gray, err in iter_frames(image):
+        if err is not None:
+            out.append(HeaderReport(label, error=err))
+            continue
+        try:
+            hdr, info = _header_of(gray)
+        except DecodeError as exc:
+            out.append(HeaderReport(label, error=str(exc)))
+            continue
+        out.append(HeaderReport(label, hdr, info))
+    return out
+
+
 def read_header(image) -> tuple:
-    """Decode only the machine-readable header of one sheet: (SheetHeader, info dict)."""
-    for _, gray in _load(image):
-        hdr, info, _, order, _ = _locate(gray)
-        info = dict(info, rotation=rotation_degrees(order))
-        return hdr, info
+    """Decode only the machine-readable header of one sheet: (SheetHeader, info dict).
+
+    For a multi-page file this is the first page; use read_headers() for all of them.
+    Raises DecodeError if the image cannot be read or has no decodable header.
+    """
+    for label, gray, err in iter_frames(image):
+        if err is not None:
+            raise DecodeError(f"{label}: {err}")
+        return _header_of(gray)
     raise DecodeError("no image")
 
 
 def decode_page(image, source: str | None = None) -> PageDecode:
     t0 = time.perf_counter()
     gray = to_gray(image)
-    try:
-        hdr, hinfo, H600, order, (lo, hi) = _locate(gray)
-    except DetectionError as exc:
-        raise DecodeError(str(exc)) from exc
+    hdr, hinfo, H600, order, (lo, hi) = _locate(gray)
     lay = Layout(hdr.dpi, hdr.module_px, hdr.sync_spacing)
     if (lay.cols, lay.rows, lay.grid_x0, lay.grid_y0) != (hdr.grid_cols, hdr.grid_rows, hdr.grid_x0, hdr.grid_y0):
         raise DecodeError("grid geometry in header does not match this decoder version")
@@ -198,7 +294,12 @@ def decode_images(images, password: str | None = None, log=None) -> DecodeResult
     """Decode sheets given as paths / PIL images / arrays, in any order and orientation."""
     pages, errors = [], []
     for item in images:
-        for label, gray in _load(item):
+        for label, gray, err in iter_frames(item):
+            if err is not None:
+                errors.append((label, err))
+                if log:
+                    log(f"{label}: ERROR {err}")
+                continue
             try:
                 pd = decode_page(gray, source=label)
             except DecodeError as exc:

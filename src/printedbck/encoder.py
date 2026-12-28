@@ -7,6 +7,7 @@ import math
 import secrets
 import struct
 import time
+import warnings
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,10 +17,10 @@ import numpy as np
 from . import pipeline
 from .constants import (COMPRESSION_IDS, DEFAULT_KDF_ITERATIONS, FORMAT_VERSION, PROFILE_IDS,
                         PROJECT_URL, SEED_DATA_PERM, SEED_DATA_WHITE)
-from .header import SheetHeader, encode_header_block
-from .layout import CRC_BYTES, PROFILES, Capacity, Layout, capacity, profile_layout
+from .header import MAX_NAME, SheetHeader, encode_header_block, truncate_name
+from .layout import CRC_BYTES, PROFILES, Capacity, Layout, capacity, check_dpi, profile_layout
 from .prng import keystream, permutation
-from .render import render_page, save_pdf, save_png, to_bilevel_image
+from .render import PdfPageWriter, render_page, save_png
 from .rs import RSCodec
 
 
@@ -113,21 +114,38 @@ class BackupPlan:
                  module_px: int | None = None, ecc: float = 0.25, compression: str = "zstd",
                  password: str | None = None, kdf_iterations: int = DEFAULT_KDF_ITERATIONS,
                  timestamp: int | None = None, file_id: bytes | None = None, sync_spacing: int = 32):
+        # Validate every parameter before any expensive work (compression, KDF, rendering).
+        dpi = check_dpi(dpi)
+        if password is not None:
+            if not isinstance(password, str):
+                raise TypeError("password must be a str")
+            if not password:
+                raise ValueError("password must not be empty")
+            if not 1 <= int(kdf_iterations) <= 0xFFFFFFFF:
+                raise ValueError("kdf_iterations must be between 1 and 4294967295")
         data = bytes(data)
         self.layout = profile_layout(profile, dpi=dpi, module_px=module_px, sync_spacing=sync_spacing)
-        self.profile = profile if self.layout.module_px == round(PROFILES[profile] * dpi / 600) else "custom"
+        self.profile = profile if self.layout.module_px * 600 == PROFILES[profile] * dpi else "custom"
         self.capacity = capacity(self.layout, ecc)
         if self.capacity.codewords < 1:
             raise ValueError("page too small for a single codeword")
-        self.filename = filename
+        # Any str is accepted (e.g. surrogate-escaped bytes of a Latin-1 file name, newlines):
+        # the stored and the printed name are the same valid, single-line UTF-8 text.
+        name = str(filename).encode("utf-8", "replace").decode("utf-8")
+        self.filename = "".join(c if c.isprintable() else "_" for c in name)
+        stored = truncate_name(self.filename).decode("utf-8")
+        if stored != self.filename:
+            warnings.warn(f"file name {self.filename!r} is longer than {MAX_NAME} UTF-8 bytes; the sheet header "
+                          f"stores {stored!r} (use --name / filename= to choose a shorter name)",
+                          UserWarning, stacklevel=2)
         self.file_id = file_id or secrets.token_bytes(16)
         self.sha256 = hashlib.sha256(data).digest()
         self.original_size = len(data)
         self.compression, payload = pipeline.compress(data, compression)
         self.salt = self.nonce = b""
         self.kdf_iterations = 0
-        self.encrypted = bool(password)
-        if password:
+        self.encrypted = password is not None
+        if password is not None:  # pipeline.encrypt rejects an empty password as well
             self.kdf_iterations = int(kdf_iterations)
             payload, self.salt, self.nonce = pipeline.encrypt(payload, password, self.file_id, self.kdf_iterations)
         self.payload = payload
@@ -190,26 +208,40 @@ def encode_bytes(data: bytes, filename: str = "data.bin", **kwargs) -> EncodedBa
 
 
 def encode_file(input_path, out_dir, pdf=None, keep_images: bool = False, **kwargs) -> EncodedBackup:
-    """Encode a file to <out_dir>/<name>-sheet-NNN-of-MMM.png (+ optional multi-page PDF)."""
+    """Encode a file to <out_dir>/<name>-sheet-NNN-of-MMM.png (+ optional multi-page PDF).
+
+    Only one rendered sheet is held in memory at a time (unless keep_images=True); the PDF is
+    written page by page.
+    """
     input_path = Path(input_path)
     out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    if not input_path.is_file():
+        raise FileNotFoundError(f"input file not found: {input_path}")
+    if out_dir.exists() and not out_dir.is_dir():
+        raise NotADirectoryError(f"output path is not a directory: {out_dir}")
+    if pdf is not None:
+        pdf = Path(pdf)
+        if not pdf.parent.is_dir():
+            raise FileNotFoundError(f"PDF directory does not exist: {pdf.parent}")
+        if pdf.is_dir():
+            raise IsADirectoryError(f"PDF path is a directory: {pdf}")
     kwargs.setdefault("filename", input_path.name)
     filename = kwargs.pop("filename")
     plan = BackupPlan(input_path.read_bytes(), filename, **kwargs)
     res = plan.result()
-    pdf_pages = []
+    out_dir.mkdir(parents=True, exist_ok=True)
+    writer = PdfPageWriter(pdf, plan.layout.dpi) if pdf is not None else None
     stem = input_path.name.replace(" ", "_")
     width = max(3, len(str(plan.total_sheets)))
     for sheet in plan:
         i = sheet.header.sheet_index + 1
         sheet.path = save_png(sheet.image, out_dir / f"{stem}-sheet-{i:0{width}d}-of-{plan.total_sheets:0{width}d}.png",
                               plan.layout.dpi)
-        if pdf:
-            pdf_pages.append(to_bilevel_image(sheet.image, plan.layout.dpi))
+        if writer is not None:
+            writer.add(sheet.image)
         if not keep_images:
             sheet.image = None
         res.sheets.append(sheet)
-    if pdf:
-        res.pdf = save_pdf(pdf_pages, pdf, plan.layout.dpi)
+    if writer is not None:
+        res.pdf = writer.close()
     return res
