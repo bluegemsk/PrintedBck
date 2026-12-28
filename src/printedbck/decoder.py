@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import shutil
 import struct
+import tempfile
 import time
 import warnings
 from contextlib import contextmanager
@@ -181,6 +184,15 @@ LOAD_ERRORS = (DecodeError, OSError, ValueError, EOFError, SyntaxError, struct.e
 
 
 @contextmanager
+def _quiet_pillow():
+    """Hide Pillow's own warnings about damaged files; real problems still raise."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+        warnings.filterwarnings("ignore", category=UserWarning, module=r"PIL\.")
+        yield
+
+
+@contextmanager
 def _quiet_open(path: Path):
     """Image.open(path) without the DecompressionBombWarning.
 
@@ -188,10 +200,8 @@ def _quiet_open(path: Path):
     1200 DPI is ~139 MP, so the warning is silenced here (locally, never globally); images
     beyond Pillow's hard limit raise a DecodeError with a hint instead of a traceback.
     """
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", Image.DecompressionBombWarning)
-        with Image.open(path) as im:
-            yield im
+    with _quiet_pillow(), Image.open(path) as im:
+        yield im
 
 
 def _too_large(exc) -> DecodeError:
@@ -278,7 +288,8 @@ def iter_frames(item, label=None):
     elif isinstance(item, Image.Image):
         base = label or "<image>"
         try:
-            count = _count_frames(item)
+            with _quiet_pillow():
+                count = _count_frames(item)
         except Image.DecompressionBombError as exc:
             yield base, None, _err(_too_large(exc))
             return
@@ -288,9 +299,10 @@ def iter_frames(item, label=None):
         for n in range(count):
             name = base if count == 1 else f"{base}[{n}]"
             try:
-                if count > 1:
-                    item.seek(n)
-                gray = _pil_gray(item)
+                with _quiet_pillow():
+                    if count > 1:
+                        item.seek(n)
+                    gray = _pil_gray(item)
             except LOAD_ERRORS as exc:
                 yield name, None, _err(exc)
                 continue
@@ -380,22 +392,33 @@ def _decode_page(gray: np.ndarray, source, t0: float) -> PageDecode:
     A = np.array([[s, 0, 0.5 * s - 0.5], [0, s, 0.5 * s - 0.5], [0, 0, 1.0]])
     H = H600 @ A
     s_img = module_scale(H, lay, lay.module_px)
-    blur = cv2.GaussianBlur(gray, (0, 0), max(0.5, 0.3 * s_img))
-    H2, fld, found, total = refine_with_markers(blur, H, lay)
-    xs, ys = lay.module_centers()
-    values = sample_grid(blur, H2, xs, ys, fld)
-    bits = threshold(values, lo, hi, 25).reshape(-1)[lay.data_index[:lay.n_slots * 8]]
-    perm_label, white_label = data_labels(lay.n_slots)
-    slots = np.packbits(bits) ^ keystream(white_label, lay.n_slots)
-    stream = slots[permutation(perm_label, lay.n_slots)]
     n, k, ncw = hdr.ecc_n, hdr.ecc_k, hdr.n_codewords
     if ncw * n > lay.n_slots or n != 255:
         raise DecodeError("inconsistent ECC parameters in header")
-    data, nerr, rs_ok = RSCodec(n - k, n).decode(stream[:ncw * n].reshape(ncw, n))
-    blocks = np.ascontiguousarray(data[:, :k - CRC_BYTES])
-    crc = data[:, k - CRC_BYTES:].astype(np.uint32)
-    got = (crc[:, 0] << 24) | (crc[:, 1] << 16) | (crc[:, 2] << 8) | crc[:, 3]
-    ok = rs_ok & (got == block_crcs(hdr.sheet_index, blocks))
+    perm_label, white_label = data_labels(lay.n_slots)
+    codec = RSCodec(n - k, n)
+
+    def attempt(sigma):
+        blur = cv2.GaussianBlur(gray, (0, 0), sigma)
+        H2, fld, found, total = refine_with_markers(blur, H, lay)
+        xs, ys = lay.module_centers()
+        values = sample_grid(blur, H2, xs, ys, fld)
+        bits = threshold(values, lo, hi, 25).reshape(-1)[lay.data_index[:lay.n_slots * 8]]
+        slots = np.packbits(bits) ^ keystream(white_label, lay.n_slots)
+        stream = slots[permutation(perm_label, lay.n_slots)]
+        data, nerr, rs_ok = codec.decode(stream[:ncw * n].reshape(ncw, n))
+        blocks = np.ascontiguousarray(data[:, :k - CRC_BYTES])
+        crc = data[:, k - CRC_BYTES:].astype(np.uint32)
+        got = (crc[:, 0] << 24) | (crc[:, 1] << 16) | (crc[:, 2] << 8) | crc[:, 3]
+        return blocks, rs_ok & (got == block_crcs(hdr.sheet_index, blocks)), nerr, found, total
+
+    blocks, ok, nerr, found, total = attempt(max(0.5, 0.3 * s_img))
+    if not ok.all():  # toner spread closes small gaps: retry failed blocks with less smoothing
+        blocks2, ok2, nerr2, found2, _ = attempt(max(0.3, 0.15 * s_img))
+        take = ok2 & ~ok
+        blocks[take], nerr[take] = blocks2[take], nerr2[take]
+        ok |= ok2
+        found = max(found, found2)
     rep = PageReport(
         source=source or "<array>", sheet=hdr.sheet_index + 1, total=hdr.total_sheets,
         rotation=rotation_degrees(order), markers_found=found, markers_total=total, codewords=ncw,
@@ -485,9 +508,52 @@ def decode_images(images, password: str | None = None, log=None) -> DecodeResult
     return DecodeResult(data=data, header=ref, sha256=digest.hex(), pages=[p.report for p in pages], errors=errors)
 
 
+def _write_output(out: Path, data: bytes) -> None:
+    """Write completely or not at all: an existing file is replaced only after the new
+    content has been written in full.
+
+    The data goes to a temporary file in the same directory, which is then renamed over the
+    target, so a failure (disk full, interrupted) leaves an existing file as it was and no
+    partial file behind.  Permissions of an existing file are kept, a new file gets the
+    permissions a normal open() would give (0666 masked by the umask), and a symbolic link
+    stays a link: its target is replaced.  Non-regular files such as /dev/stdout are written
+    directly.
+    """
+    out = Path(out)
+    if out.exists() and not out.is_file():  # e.g. /dev/stdout
+        out.write_bytes(data)
+        return
+    target = out.resolve()  # keep symbolic links
+    fd, tmp = tempfile.mkstemp(prefix=".printedbck-", dir=target.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            fd = None  # owned by the file object now
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        if target.exists():
+            shutil.copymode(target, tmp)
+        else:
+            umask = os.umask(0)
+            os.umask(umask)
+            os.chmod(tmp, 0o666 & ~umask)
+        os.replace(tmp, target)
+    except BaseException:
+        if fd is not None:  # fdopen itself failed
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(tmp)
+        except OSError:  # never mask the original write error
+            pass
+        raise
+
+
 def decode_files(paths, out_file, password: str | None = None, log=None) -> DecodeResult:
     res = decode_images([Path(p) for p in paths], password=password, log=log)
-    Path(out_file).write_bytes(res.data)
+    _write_output(Path(out_file), res.data)
     return res
 
 

@@ -94,7 +94,7 @@ def _restore_name(stored: str) -> str:
 
 
 def cmd_decode(args) -> int:
-    from .decoder import DecodeError, PasswordError, decode_images
+    from .decoder import DecodeError, PasswordError, _write_output, decode_images
 
     out = Path(args.output)
     # Path() drops a trailing slash: "-o restored/" must mean a directory, never a file "restored".
@@ -128,7 +128,7 @@ def cmd_decode(args) -> int:
         if out.exists() and not args.force:
             raise CLIError(f"{out} already exists (name taken from the sheet); use --force to overwrite "
                            f"or give an explicit output file with -o")
-    out.write_bytes(res.data)
+    _write_output(out, res.data)
     corrected = sum(p.corrected_bytes for p in res.pages)
     print(f"recovered    : {out} ({len(res.data):,} B) from {res.header.total_sheets} sheet(s)")
     print(f"original name: {res.filename}")

@@ -14,7 +14,7 @@ and verifies its SHA-256.
 
 ![Sample sheet](docs/images/sample-sheet.png)
 
-**Status: v0.1.4** (see [CHANGELOG.md](CHANGELOG.md)). All tests so far use simulated scans
+**Status: v0.1.5** (see [CHANGELOG.md](CHANGELOG.md)). All tests so far use simulated scans
 (rotation, tilt, perspective, smooth wave distortion, blur, noise, uneven light, smudges, scratches, JPEG). Validation on a
 real printer and scanner is still the next step (see the [roadmap](#roadmap)).
 
@@ -358,7 +358,7 @@ pip install -e ".[test]"
 pytest -v -W error
 ```
 
-The suite has **191 tests**; v0.1.4 passes all of them, with no warnings even under `-W error`.
+The suite has **209 tests**; v0.1.5 passes all of them, with no warnings even under `-W error`.
 It needs the test extra (`pip install -e ".[test]"`, which also installs reedsolo as the
 reference RS codec and pypdfium2 for the PDF decode test) and runs in about 1-2 minutes (a full 600 DPI A4 sheet encodes in ~0.2 s and decodes in ~0.5-1 s
 thanks to vectorised NumPy/OpenCV code):
@@ -395,6 +395,11 @@ thanks to vectorised NumPy/OpenCV code):
   the file (decode, `read_headers()` and `info --page`), and `encode --encrypt` / `decode` end
   with a clean error instead of a traceback when a password is needed and standard input is
   closed.
+* Regression tests for every finding of the v0.1.4 test report (`tests/test_regressions_v015.py`):
+  toner spread and thin toner of 1 px on every edge for both profiles, 4 % dust on high-density,
+  a 3 px black streak through the left or right corner fiducials, a failed write over an existing
+  file from the CLI and from `decode_files()` (old content and mode kept, no temporary file left),
+  writing through a symbolic link, `/dev/stdout`, and control characters in a stored file name.
 
 ## Security notes
 

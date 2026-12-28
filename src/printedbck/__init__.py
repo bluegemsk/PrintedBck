@@ -6,7 +6,7 @@ fiducials, an internal sync grid and a strongly protected sheet header.
 """
 from .constants import FORMAT_VERSION, PROJECT_URL
 
-__version__ = "0.1.4"
+__version__ = "0.1.5"
 
 from .layout import SUPPORTED_DPI, Capacity, Layout, PROFILES, capacity, profile_layout  # noqa: E402
 from .encoder import EncodedBackup, encode_bytes, encode_file, plan_backup  # noqa: E402

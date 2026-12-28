@@ -102,12 +102,21 @@ def _candidates(img: np.ndarray, min_frac: float, max_frac: float):
 
 def find_fiducials(gray: np.ndarray) -> list:
     """Locate the four corner fiducials (any orientation) in a grey image."""
+    found = _find_fiducials(gray, False)
+    if len(found) < 4:  # thin dark streaks can join a fiducial to its surroundings
+        found = max(found, _find_fiducials(gray, True), key=len)
+    return _select4(found)
+
+
+def _find_fiducials(gray: np.ndarray, remove_streaks: bool) -> list:
     h, w = gray.shape
     scale = min(1.0, 2000.0 / max(h, w))
     small = gray
     if scale < 1.0:
         small = cv2.resize(gray, (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
                            interpolation=cv2.INTER_AREA)
+    if remove_streaks:
+        small = cv2.morphologyEx(small, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
     found = []
     for cx, cy, size, hole in _candidates(small, 1.0e-4, 8e-3):
         X, Y, S = cx / scale, cy / scale, size / scale
@@ -120,7 +129,7 @@ def find_fiducials(gray: np.ndarray) -> list:
             found.append(Fiducial(x0 + sx, y0 + sy, ss, bool(sh or hole)))
         else:
             found.append(Fiducial(X, Y, S, bool(hole)))
-    return _select4(found)
+    return found
 
 
 def _select4(fids: list) -> list:

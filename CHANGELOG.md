@@ -3,6 +3,37 @@
 All notable changes to PrintedBck are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.5] - 2026-12-28
+
+Fixes for findings J1-J5 of the v0.1.4 test report, with regression tests. The sheet format
+(version 1) and the rendered sheets are unchanged; older sheets decode with 0.1.5.
+
+### Fixed
+
+- **J1** Toner spread of about one printer pixel (0.03-0.04 mm), which grows black areas and
+  narrows white gaps, no longer makes a sheet unreadable. The decoder still reads the sheet with
+  the usual smoothing of 0.3 modules; if any block fails, it reads the sheet again with half that
+  smoothing and takes only the blocks that failed before and now pass their CRC-32. Blocks already
+  recovered are kept, so the retry cannot make a sheet worse, and clean sheets take no extra time.
+  The same retry helps when the toner is too thin.
+- **J2** A thin black scanner streak (about 3 px at 600 DPI) running through the corner fiducials
+  on one side no longer makes the sheet unreadable. If fewer than four fiducials are found, the
+  search is repeated after thin dark lines are removed from the reduced image; the normal path is
+  unchanged.
+- **J3** A restore that fails while writing (for example because the disk is full) no longer
+  destroys an existing output file or leaves a partial one. `decode -o` and the API function
+  `decode_files()` write to a temporary file in the same directory and rename it over the target
+  only when the write is complete. Permissions of an existing file are kept, a new file gets the
+  usual permissions (0666 masked by the umask), a symbolic link stays a link and its target is
+  replaced, and non-regular files such as `/dev/stdout` are written directly. If removing the
+  temporary file fails, the original write error is still reported.
+- **J4** Pillow's warning `Truncated File Read` for a structurally damaged TIFF page is hidden
+  while the decoder loads the page (the damaged page is still reported), so the two I1 tests pass
+  with `pytest -W error` on current Pillow versions.
+- **J5** A stored file name is cleaned when the header is read, with the same rule as the encoder:
+  every non-printable character becomes `_`. A specially made sheet can no longer send control
+  characters to the terminal or create a file with such a name.
+
 ## [0.1.4] - 2026-12-28
 
 Fixes for the two low-severity findings I1 and I2 of the v0.1.3 test report, with regression
@@ -153,6 +184,7 @@ Fixes for findings F1-F13 of the v0.1.0 test report, plus regression tests. The 
 - Command-line interface `printedbck encode | decode | info`, Python API, tests with simulated
   scans, `examples/demo.py`, format specification and print media evaluation.
 
+[0.1.5]: https://github.com/bluegemsk/PrintedBck/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/bluegemsk/PrintedBck/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/bluegemsk/PrintedBck/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/bluegemsk/PrintedBck/compare/c3b4fc8...v0.1.2

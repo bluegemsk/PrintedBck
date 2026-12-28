@@ -67,6 +67,8 @@ lies within 1.2 modules of the distortion-corrected prediction. This keeps smoot
 up to 8 px (1.5 periods over the page height, any start position, also with a 3 degree tilt) at
 600 DPI readable for both profiles. These are decoder settings, not part of the format.
 
+Sampling (v0.1.5): before the modules are read, the scan is smoothed with a Gaussian of 0.3 modules (at least 0.5 px). If any block then fails its Reed-Solomon decoding or CRC-32, the sheet is read a second time with half that smoothing (0.15 modules, at least 0.3 px), and only blocks that failed before and pass now are taken. The retry recovers sheets whose toner spread narrowed the white gaps; blocks already recovered are kept, so it cannot make a sheet worse. If fewer than four corner fiducials are found, the search is repeated after a morphological closing that removes thin dark streaks (for example scanner-glass dust lines) from the reduced image.
+
 ## Data path per sheet
 
 1. payload = compress(file) [zstd level 19 | bzip2 -9 | none; falls back to none if not smaller],
@@ -100,7 +102,7 @@ nonce[12], filename_len, filename[48] (UTF-8, truncated on a character boundary)
 File name handling (encoder, since v0.1.1): before storing, the name is made valid UTF-8 (bytes that
 cannot be decoded, e.g. from a Latin-1 file name, become `?`) and every non-printable
 character (newline, tab, ...) becomes `_`. It is then cut to at most 48 UTF-8 bytes on a character
-boundary; the encoder warns when a name is cut. The decoder returns the stored name as is.
+boundary; the encoder warns when a name is cut. Since v0.1.5 the decoder applies the same rule when reading: every non-printable character in the stored name becomes `_`, so a specially made sheet cannot send control characters to the terminal or into a restored file name.
 When the command-line decoder restores into a directory, it uses only the base name (after the
 last `/` or `\`), maps an empty name, `.` or `..` to `restored.bin`, and refuses to overwrite an
 existing file unless `--force` is given.

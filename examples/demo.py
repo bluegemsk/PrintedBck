@@ -2,7 +2,7 @@
 """PrintedBck demo: programmatic API, simulated scan damage and the equivalent CLI calls.
 
 The "scans" are simulated (printedbck.simulate); no printer or scanner is involved.
-Works with PrintedBck 0.1.4 (runtime install is enough, no test dependencies needed).
+Works with PrintedBck 0.1.5 (runtime install is enough, no test dependencies needed).
 
 Run from the repository root after "pip install -e .":
 

@@ -95,7 +95,7 @@ class SheetHeader:
             raise ValueError("bad magic")
         if f[1] != FORMAT_VERSION:
             raise ValueError(f"unsupported format version {f[1]}")
-        name = f[29][:f[28]].decode("utf-8", errors="replace")
+        name = "".join(c if c.isprintable() else "_" for c in f[29][:f[28]].decode("utf-8", errors="replace"))
         return cls(
             version=f[1], encrypted=bool(f[2] & 1), profile=f[3], compression=f[4], ecc_n=f[5], ecc_k=f[6],
             module_px=f[7], sync_spacing=f[8], dpi=f[9], sheet_index=f[10], total_sheets=f[11],
