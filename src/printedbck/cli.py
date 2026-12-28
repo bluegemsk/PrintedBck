@@ -18,6 +18,17 @@ class CLIError(Exception):
     """A user error reported as 'ERROR: ...' with exit code 2."""
 
 
+def _prompt(text: str) -> str:
+    """getpass() that ends cleanly when there is no terminal and no input (cron, CI, pipes)."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", getpass.GetPassWarning)
+            return getpass.getpass(text)
+    except EOFError:
+        print(file=sys.stderr)
+        raise CLIError("no password given; set PRINTEDBCK_PASSWORD or use --password") from None
+
+
 def _password(args, confirm: bool) -> str:
     """Password for encryption.  "Not given" (None) and "empty" ("") are different things:
     an empty --password or PRINTEDBCK_PASSWORD is an error, never "no encryption"."""
@@ -30,8 +41,8 @@ def _password(args, confirm: bool) -> str:
         if not env:
             raise CLIError("password must not be empty (PRINTEDBCK_PASSWORD is set but empty)")
         return env
-    pw = getpass.getpass("Password: ")
-    if confirm and getpass.getpass("Repeat password: ") != pw:
+    pw = _prompt("Password: ")
+    if confirm and _prompt("Repeat password: ") != pw:
         raise CLIError("passwords do not match")
     if not pw:
         raise CLIError("password must not be empty")
@@ -75,6 +86,9 @@ def cmd_decode(args) -> int:
     from .decoder import DecodeError, PasswordError, decode_images
 
     out = Path(args.output)
+    # Path() drops a trailing slash: "-o restored/" must mean a directory, never a file "restored".
+    if args.output.endswith(("/", os.sep)) and not out.is_dir():
+        raise CLIError(f"output directory does not exist: {out}")
     if not out.is_dir() and not out.parent.is_dir():
         raise CLIError(f"output directory does not exist: {out.parent}")
 
@@ -89,7 +103,7 @@ def cmd_decode(args) -> int:
             if args.password or not sys.stdin.isatty():
                 raise
             print(str(exc))
-            res = run(getpass.getpass("Password: "))
+            res = run(_prompt("Password: "))
     except DecodeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import hashlib
+import struct
 import time
 import warnings
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -86,11 +88,54 @@ class DecodeResult:
         return self.header.filename
 
 
+def check_header(h: SheetHeader) -> None:
+    """Reject header values that no encoder writes (faulty or hostile software).
+
+    The header CRC only proves that the scan was read correctly, not that the values are
+    sane, so they are checked before they size any array or allocation.  Raises DecodeError,
+    which makes only this sheet unusable.
+    """
+    bad = []
+    if not 150 <= h.dpi <= 2400:
+        bad.append(f"dpi {h.dpi} (must be 150-2400)")
+    if not 1 <= h.module_px <= 64:
+        bad.append(f"module size {h.module_px} px (must be 1-64)")
+    if not 8 <= h.sync_spacing <= 255:
+        bad.append(f"sync spacing {h.sync_spacing} (must be 8-255)")
+    if not 4 < h.ecc_k < h.ecc_n <= 255:
+        bad.append(f"ECC RS({h.ecc_n},{h.ecc_k}) (need {CRC_BYTES} < k < n <= 255)")
+    elif h.ecc_n != 255:
+        bad.append(f"ECC code length {h.ecc_n} (this decoder reads RS(255,k))")
+    if h.total_sheets < 1 or not 0 <= h.sheet_index < h.total_sheets:
+        bad.append(f"sheet {h.sheet_index + 1} of {h.total_sheets}")
+    if h.compression not in COMPRESSION_NAMES:
+        bad.append(f"unknown compression id {h.compression}")
+    if h.n_codewords < 1:
+        bad.append("no codewords")
+    if h.encrypted and h.kdf_iterations < 1:
+        bad.append("encrypted without KDF iterations")
+    if not bad:
+        sheet_cap = h.n_codewords * (h.ecc_k - CRC_BYTES)
+        if h.chunk_length > sheet_cap:
+            bad.append(f"chunk length {h.chunk_length:,} B exceeds the sheet capacity {sheet_cap:,} B")
+        if h.payload_size > h.total_sheets * sheet_cap:
+            bad.append(f"payload size {h.payload_size:,} B exceeds {h.total_sheets} x {sheet_cap:,} B")
+        if h.chunk_offset + h.chunk_length > h.payload_size:
+            bad.append(f"chunk {h.chunk_offset:,}+{h.chunk_length:,} lies outside the payload "
+                       f"({h.payload_size:,} B)")
+    if bad:
+        raise DecodeError("invalid sheet header: " + "; ".join(bad))
+
+
 def _locate(gray: np.ndarray):
     try:
-        return _locate_header(gray)
+        found = _locate_header(gray)
     except DetectionError as exc:  # no / ambiguous fiducials: a page problem, not a bug
         raise DecodeError(str(exc)) from exc
+    except cv2.error as exc:
+        raise DecodeError(f"image could not be processed: {exc}") from exc
+    check_header(found[0])
+    return found
 
 
 def _locate_header(gray: np.ndarray):
@@ -129,52 +174,54 @@ def _locate_header(gray: np.ndarray):
     raise DecodeError("machine-readable header could not be decoded")
 
 
-#: Errors that make one input unreadable without making the others unusable.
-LOAD_ERRORS = (DecodeError, OSError, Image.DecompressionBombError)
+#: Errors that make one input (or one frame of it) unreadable without making the others
+#: unusable.  Damaged image files raise a variety of these from Pillow and its codecs.
+LOAD_ERRORS = (DecodeError, OSError, ValueError, EOFError, SyntaxError, struct.error, IndexError,
+               Image.DecompressionBombError)
 
 
-def _open_frame(path: Path, n: int):
-    """Open path, go to frame n and return (frame count, grey array).
+@contextmanager
+def _quiet_open(path: Path):
+    """Image.open(path) without the DecompressionBombWarning.
 
     Pillow warns above Image.MAX_IMAGE_PIXELS (~89 MP) and refuses twice that.  A4 at
     1200 DPI is ~139 MP, so the warning is silenced here (locally, never globally); images
     beyond Pillow's hard limit raise a DecodeError with a hint instead of a traceback.
     """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+        with Image.open(path) as im:
+            yield im
+
+
+def _too_large(exc) -> DecodeError:
+    return DecodeError(f"image too large to load safely ({exc}); crop the scan to the sheet or "
+                       f"scan at a lower resolution (600-1200 DPI is enough)")
+
+
+def _frame_count(path: Path) -> int:
+    """Number of frames (pages) in an image file, read before any page is decoded."""
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", Image.DecompressionBombWarning)
-            with Image.open(path) as im:
-                count = getattr(im, "n_frames", 1)
-                if n:
-                    im.seek(n)
-                return count, _pil_gray(im)
+        with _quiet_open(path) as im:
+            return max(1, int(getattr(im, "n_frames", 1)))
     except Image.DecompressionBombError as exc:
-        raise DecodeError(f"image too large to load safely ({exc}); crop the scan to the sheet or "
-                          f"scan at a lower resolution (600-1200 DPI is enough)") from exc
+        raise _too_large(exc) from exc
 
 
-def _load(item, label=None):
-    """Yield (label, grey array) for a path (every frame of a multi-page TIFF), PIL image or array.
-
-    Only one frame is held in memory at a time.
-    """
-    if isinstance(item, (str, Path)):
-        path = Path(item)
-        count, gray = _open_frame(path, 0)
-        for n in range(count):
+def _open_frame(path: Path, n: int) -> np.ndarray:
+    """Open path, go to frame n and return it as a grey array (file reopened per frame, so a
+    damaged frame cannot leave the decoder in a broken state for the following ones)."""
+    try:
+        with _quiet_open(path) as im:
             if n:
-                _, gray = _open_frame(path, n)
-            yield (path.name if count == 1 else f"{path.name}[{n}]"), gray
-            gray = None
-    elif isinstance(item, Image.Image):
-        count = getattr(item, "n_frames", 1)
-        base = label or "<image>"
-        for n in range(count):
-            if count > 1:
-                item.seek(n)
-            yield (base if count == 1 else f"{base}[{n}]"), _pil_gray(item)
-    else:
-        yield label or "<array>", to_gray(item)
+                im.seek(n)
+            return _pil_gray(im)
+    except Image.DecompressionBombError as exc:
+        raise _too_large(exc) from exc
+
+
+def _err(exc) -> str:
+    return str(exc) or type(exc).__name__
 
 
 def _item_label(item, label=None) -> str:
@@ -184,19 +231,53 @@ def _item_label(item, label=None) -> str:
 
 
 def iter_frames(item, label=None):
-    """Yield (label, grey array | None, error message | None) for every frame of item.
+    """Yield (label, grey array | None, error message | None) for every frame of item: a path
+    (every page of a multi-page TIFF), a PIL image or an array.
 
-    Unreadable inputs (missing file, not an image, too large) yield one entry with an
-    error instead of raising, so that a batch can go on with the remaining scans.
+    Errors are reported per frame instead of raised, so that a batch can go on: a file that
+    cannot be opened at all (missing, not an image, too large) yields one error entry; a
+    damaged page n of a multi-page file yields an error labelled 'name[n]' and the following
+    pages are still read.  Only one frame is held in memory at a time.
     """
-    gen = _load(item, label)
-    while True:
+    if isinstance(item, (str, Path)):
+        path = Path(item)
         try:
-            name, gray = next(gen)
-        except StopIteration:
-            return
+            count = _frame_count(path)
         except LOAD_ERRORS as exc:
-            yield _item_label(item, label), None, str(exc) or type(exc).__name__
+            yield _item_label(item, label), None, _err(exc)
+            return
+        for n in range(count):
+            name = path.name if count == 1 else f"{path.name}[{n}]"
+            try:
+                gray = _open_frame(path, n)
+            except LOAD_ERRORS as exc:
+                yield name, None, _err(exc)
+                continue
+            yield name, gray, None
+            gray = None
+    elif isinstance(item, Image.Image):
+        base = label or "<image>"
+        try:
+            count = max(1, int(getattr(item, "n_frames", 1)))
+        except LOAD_ERRORS as exc:
+            yield base, None, _err(exc)
+            return
+        for n in range(count):
+            name = base if count == 1 else f"{base}[{n}]"
+            try:
+                if count > 1:
+                    item.seek(n)
+                gray = _pil_gray(item)
+            except LOAD_ERRORS as exc:
+                yield name, None, _err(exc)
+                continue
+            yield name, gray, None
+    else:
+        name = label or "<array>"
+        try:
+            gray = to_gray(item)
+        except LOAD_ERRORS as exc:
+            yield name, None, _err(exc)
             return
         yield name, gray, None
 
@@ -254,9 +335,22 @@ def read_header(image) -> tuple:
 
 def decode_page(image, source: str | None = None) -> PageDecode:
     t0 = time.perf_counter()
-    gray = to_gray(image)
+    try:
+        gray = to_gray(image)
+    except DetectionError as exc:
+        raise DecodeError(str(exc)) from exc
+    try:
+        return _decode_page(gray, source, t0)
+    except cv2.error as exc:
+        raise DecodeError(f"image could not be processed: {exc}") from exc
+
+
+def _decode_page(gray: np.ndarray, source, t0: float) -> PageDecode:
     hdr, hinfo, H600, order, (lo, hi) = _locate(gray)
-    lay = Layout(hdr.dpi, hdr.module_px, hdr.sync_spacing)
+    try:
+        lay = Layout(hdr.dpi, hdr.module_px, hdr.sync_spacing)
+    except ValueError as exc:
+        raise DecodeError(f"invalid sheet header: {exc}") from exc
     if (lay.cols, lay.rows, lay.grid_x0, lay.grid_y0) != (hdr.grid_cols, hdr.grid_rows, hdr.grid_x0, hdr.grid_y0):
         raise DecodeError("grid geometry in header does not match this decoder version")
     s = 600.0 / lay.dpi
@@ -318,6 +412,11 @@ def decode_images(images, password: str | None = None, log=None) -> DecodeResult
         raise DecodeError("scans belong to different backups: " + ", ".join(names))
     ref = pages[0].header
     total = ref.total_sheets
+    key = ("total_sheets", "payload_size", "original_size", "file_sha256", "compression", "encrypted",
+           "salt", "nonce", "kdf_iterations")
+    if any(tuple(getattr(p.header, a) for a in key) != tuple(getattr(ref, a) for a in key) for p in pages):
+        raise DecodeError(f"sheets of '{ref.filename}' have contradicting headers (same file id, different "
+                          f"backup parameters)")
     merged = {}
     for p in pages:
         i = p.header.sheet_index
@@ -352,7 +451,11 @@ def decode_images(images, password: str | None = None, log=None) -> DecodeResult
             payload = pipeline.decrypt(payload, password, ref.salt, ref.nonce, ref.kdf_iterations, ref.file_id)
         except pipeline.CryptoError as exc:
             raise PasswordError(str(exc)) from None
-    data = pipeline.decompress(payload, ref.compression, ref.original_size)
+    try:
+        data = pipeline.decompress(payload, ref.compression, ref.original_size)
+    except (pipeline.DecompressError, OSError, EOFError, ValueError, MemoryError) as exc:
+        method = COMPRESSION_NAMES.get(ref.compression, ref.compression)
+        raise DecodeError(f"payload could not be decompressed ({method}): {_err(exc)}") from exc
     digest = hashlib.sha256(data).digest()
     if digest != ref.file_sha256 or len(data) != ref.original_size:
         raise DecodeError("file SHA-256 mismatch after reassembly")

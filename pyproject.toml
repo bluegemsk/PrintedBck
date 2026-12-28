@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "printedbck"
-version = "0.1.1"
+version = "0.1.2"
 description = "Cold backup of binary files on printed A4 sheets with Reed-Solomon ECC, CRC-32 and scan-robust layout"
 readme = "README.md"
 license = "MIT"
@@ -13,7 +13,7 @@ authors = [{ name = "BLUEGEM", email = "info@bluegem.sk" }]
 requires-python = ">=3.9"
 dependencies = [
   "numpy>=1.22",
-  "Pillow>=9.2",
+  "Pillow>=9.3",
   "opencv-python-headless>=4.6",
   "zstandard>=0.19",
   "cryptography>=41",

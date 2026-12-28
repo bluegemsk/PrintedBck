@@ -26,6 +26,12 @@ class Fiducial:
 
 def to_gray(img) -> np.ndarray:
     a = np.asarray(img)
+    if a.size == 0 or 0 in a.shape:
+        raise DetectionError(f"empty image (shape {a.shape})")
+    if a.ndim == 3 and a.shape[2] == 1:
+        a = a[:, :, 0]
+    if a.ndim not in (2, 3) or (a.ndim == 3 and a.shape[2] not in (3, 4)):
+        raise DetectionError(f"not a grey, RGB or RGBA image (shape {a.shape})")
     if a.dtype == bool:
         a = a.astype(np.uint8) * 255
     if a.ndim == 3:
@@ -265,7 +271,7 @@ def _clean_field(rx: np.ndarray, ry: np.ndarray, tol: float):
 
 
 def refine_with_markers(img: np.ndarray, H: np.ndarray, layout: Layout,
-                        search=(3.0, 1.5), min_score: float = 0.45):
+                        search=(3.0, 2.5), min_score: float = 0.45):
     """Locate the sync markers, refit the homography and build a residual field.
 
     Returns (H_refined, Field, markers_found, markers_total).
@@ -317,12 +323,12 @@ def refine_with_markers(img: np.ndarray, H: np.ndarray, layout: Layout,
         if p < len(search) - 1 and good.sum() >= 8:
             src = np.stack([CX[good], CY[good]], axis=1).astype(np.float64)
             dst = np.stack([FX[good], FY[good]], axis=1).astype(np.float64)
-            H2, _ = cv2.findHomography(src, dst, cv2.RANSAC, max(1.0, 0.75 * s))
+            H2, _ = cv2.findHomography(src, dst, cv2.RANSAC, max(1.0, 3.0 * s))
             if H2 is not None:
                 H = H2
     PX, PY = apply_h(H, CX, CY)
     rx, ry = FX - PX, FY - PY
-    valid = (SC > min_score) & (np.hypot(rx, ry) < 1.2 * s)
+    valid = (SC > min_score) & (np.hypot(rx, ry) < 2.5 * s)
     rx[~valid] = np.nan
     ry[~valid] = np.nan
     rx, ry = _clean_field(rx, ry, 0.5 * s)

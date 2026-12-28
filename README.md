@@ -14,8 +14,8 @@ and verifies its SHA-256.
 
 ![Sample sheet](docs/images/sample-sheet.png)
 
-**Status: v0.1.1** (see [CHANGELOG.md](CHANGELOG.md)). All tests so far use simulated scans
-(rotation, tilt, perspective, blur, noise, uneven light, smudges, scratches, JPEG). Validation on a
+**Status: v0.1.2** (see [CHANGELOG.md](CHANGELOG.md)). All tests so far use simulated scans
+(rotation, tilt, perspective, smooth wave distortion, blur, noise, uneven light, smudges, scratches, JPEG). Validation on a
 real printer and scanner is still the next step (see the [roadmap](#roadmap)).
 
 ## Contents
@@ -154,7 +154,7 @@ pip install -e .            # runtime only
 pip install -e ".[test]"    # plus pytest and reedsolo, to run the test suite
 ```
 
-Runtime dependencies: NumPy, Pillow, opencv-python-headless, zstandard and cryptography.
+Runtime dependencies: NumPy, Pillow (9.3 or newer), opencv-python-headless, zstandard and cryptography.
 The Reed-Solomon codec is built in (vectorised NumPy); reedsolo is only a test dependency, used
 to cross-check that codec. After installation the `printedbck` command is on the PATH;
 `python -m printedbck` works as well.
@@ -167,6 +167,8 @@ printedbck info
 
 # encode (default: reliable profile, zstd, RS 25 %) -> sheets/*.png + a print-ready PDF
 printedbck encode backup.tar -o sheets/ --pdf backup.pdf
+# input from a pipe / process substitution works too
+printedbck encode <(tar c documents/) -o sheets/ --name documents.tar
 
 # denser, encrypted (password prompt; or --password / PRINTEDBCK_PASSWORD)
 printedbck encode keys.kdbx -o sheets/ --profile high-density --encrypt
@@ -181,7 +183,8 @@ printedbck info --page scans/page1.png
 
 # restore: scans in any order / orientation, PNG, TIFF (also multi-page) or JPEG
 printedbck decode scans/*.tif -o restored.tar
-# restore into a directory under the name stored on the sheet (never overwrites without --force)
+# restore into an existing directory under the name stored on the sheet (never overwrites without --force);
+# a trailing slash always means a directory: if it does not exist, this is an error
 printedbck decode scans/*.tif -o restored/
 ```
 
@@ -193,16 +196,27 @@ Encryption and passwords:
 * `PRINTEDBCK_PASSWORD` alone **does not enable encryption**: without `--encrypt` (or `--password`)
   the backup is written unencrypted. When encrypting, it replaces the interactive prompt; when
   decoding, it is used as the password.
+* Without a terminal (cron, CI) and without `--password` / `PRINTEDBCK_PASSWORD`, `--encrypt` ends
+  with `ERROR: no password given; set PRINTEDBCK_PASSWORD or use --password` (exit code 2).
 
 Other CLI behaviour:
 
 * Unreadable inputs among the scans (a stray text file, a missing file, an image too large for
-  Pillow's safety limit) are reported and skipped; decoding continues with the other sheets.
+  Pillow's safety limit) are reported and skipped; decoding continues with the other sheets. A
+  damaged page of a multi-page TIFF is reported as `file.tif[n]` and the following pages are still
+  read. A sheet whose header carries impossible values (faulty or hostile software) is skipped the
+  same way.
 * User errors (missing input, a missing parent directory of the decode `-o` file, a missing
   directory for `--pdf`, invalid `--ecc`, `--dpi` or `--kdf-iterations`, an empty password, a
   profile that does not fit the DPI) end with a one-line `ERROR: ...` on stderr and exit code 2,
   without a traceback. Parameter and `--pdf` directory errors are detected before any sheet is
   written. A missing `encode -o` directory is created (including parent directories).
+* The encoder never overwrites its own input: `--pdf` pointing to the input file (also via a link
+  or another spelling of the path) is rejected before any work. The input may be a regular file or
+  a pipe (`<(tar c dir)`, FIFO); a directory is rejected.
+* If the `encode -o` directory already holds sheet PNGs of an earlier backup of the same input
+  name, a `WARNING:` lists the ones that will remain and do not belong to the new backup (they are
+  never deleted automatically; remove them before printing or decoding `*.png`).
 * File names are stored as single-line UTF-8 (non-printable characters become `_`, undecodable
   bytes `?`) and cut to 48 bytes; a warning is printed when the name is cut. When restoring into a
   directory, only the base name is used and `..`, `.` or an empty name become `restored.bin`.
@@ -231,7 +245,9 @@ are merged block by block.
 
 ### `printedbck encode INPUT -o OUT_DIR [options]`
 
-Writes `OUT_DIR/<name>-sheet-NNN-of-MMM.png` (lossless 1-bit PNG). `OUT_DIR` is created if missing.
+Writes `OUT_DIR/<name>-sheet-NNN-of-MMM.png` (lossless 1-bit PNG). `OUT_DIR` is created if missing;
+if it already contains sheets of an earlier backup with the same `<name>`, a warning is printed.
+`INPUT` can be a file or a pipe.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -245,7 +261,7 @@ Writes `OUT_DIR/<name>-sheet-NNN-of-MMM.png` (lossless 1-bit PNG). `OUT_DIR` is 
 | `--password PW` | none | encryption password, implies `--encrypt`; must not be empty; visible in the process list, so prefer the prompt or the variable |
 | `--kdf-iterations N` | `600000` | PBKDF2-HMAC-SHA256 iterations, 1-4294967295 |
 | `--name NAME` | input file name | file name stored in the sheet header |
-| `--pdf FILE` | none | also write a print-ready multi-page PDF, page by page (low memory); the directory of `FILE` must exist |
+| `--pdf FILE` | none | also write a print-ready multi-page PDF, page by page (low memory); the directory of `FILE` must exist and `FILE` must not be the input file |
 
 ### `printedbck decode IMAGES... -o OUTPUT [options]`
 
@@ -254,7 +270,7 @@ formats Pillow can read. Every frame of a multi-page TIFF is decoded.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `-o`, `--output OUTPUT` | required | output file, or an existing directory to restore under the stored file name |
+| `-o`, `--output OUTPUT` | required | output file, or an existing directory to restore under the stored file name (`OUTPUT/` with a trailing slash must be an existing directory) |
 | `--password PW` | `PRINTEDBCK_PASSWORD` or prompt | password for encrypted backups |
 | `--force` | off | overwrite an existing file when restoring into a directory (an explicit output file is always overwritten) |
 
@@ -339,7 +355,7 @@ pip install -e ".[test]"
 pytest -v -W error
 ```
 
-The suite has **99 tests**; v0.1.1 passes all of them, with no warnings even under `-W error`.
+The suite has **151 tests**; v0.1.2 passes all of them, with no warnings even under `-W error`.
 It needs the test extra (`pip install -e ".[test]"`, which also installs reedsolo as the
 reference RS codec) and runs in about 1-2 minutes (a full 600 DPI A4 sheet encodes in ~0.2 s and decodes in ~0.5-1 s
 thanks to vectorised NumPy/OpenCV code):
@@ -358,6 +374,13 @@ thanks to vectorised NumPy/OpenCV code):
   empty passwords, unreadable files among scans, blank pages in `info --page`, clean CLI errors,
   odd file names, page-by-page PDF memory, safe restore names, large scans, profile checks,
   documentation numbers, packaging, and merging duplicate scans with different damaged blocks.
+* Regression tests for every finding of the v0.1.1 test report (`tests/test_regressions_v012.py`):
+  smooth sideways wave distortion (1.5 periods, 3-6 px at 600 DPI) for both profiles, `--pdf` equal
+  to the input (same path, symlink, relative spelling), a damaged first page of a multi-page TIFF,
+  `-o dir/` for a missing directory, the Pillow minimum version, input from a FIFO and from process
+  substitution, `--encrypt` without a terminal, crafted invalid headers and wrong compression ids,
+  empty arrays, the warning about old sheets, and a multi-page PDF rendered back to 600 DPI
+  (pdftoppm or pypdfium2) and decoded bit-exactly.
 
 ## Security notes
 

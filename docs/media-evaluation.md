@@ -3,7 +3,7 @@
 This note summarises our evaluation of transparent materials (PET/Mylar laser film,
 cellulose acetate, inkjet/OHP transparencies) compared with archival paper and opaque
 synthetic paper for PrintedBck sheets. Retail prices were checked in December 2026.
-The conclusions are unchanged for v0.1.1; see the media summary in the [README](../README.md#printing-scanning-and-media).
+The conclusions are unchanged for v0.1.2; see the media summary in the [README](../README.md#printing-scanning-and-media).
 
 ## Conclusion
 

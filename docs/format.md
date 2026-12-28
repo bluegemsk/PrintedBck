@@ -58,6 +58,13 @@ combination; their modules carry no data. The decoder template-matches every mar
 refits the homography with RANSAC and interpolates the residual displacement bilinearly
 to every module (nonlinear stretch, paper curl, scanner drift).
 
+Reference decoder tolerances (v0.1.2, in modules of the data grid): markers are searched within
+3.0 modules of the fiducial-based prediction, then within 2.5 modules of the first refit; RANSAC
+accepts markers within 3.0 modules of the refitted homography, and a marker is used for the
+residual field if its template score exceeds 0.45 and it lies within 2.5 modules of the refitted
+position. This keeps smooth sideways waves of at least 6 px (1.5 periods over the page height) at
+600 DPI readable for both profiles. These are decoder settings, not part of the format.
+
 ## Data path per sheet
 
 1. payload = compress(file) [zstd level 19 | bzip2 -9 | none; falls back to none if not smaller],
@@ -88,7 +95,7 @@ grid_y0, timestamp (unix, UTC), original_size, payload_size, chunk_offset, chunk
 n_codewords, kdf_iterations, file_id[16], file_sha256[32], chunk_sha256[32], salt[16],
 nonce[12], filename_len, filename[48] (UTF-8, truncated on a character boundary).
 
-File name handling (encoder, v0.1.1): before storing, the name is made valid UTF-8 (bytes that
+File name handling (encoder, since v0.1.1): before storing, the name is made valid UTF-8 (bytes that
 cannot be decoded, e.g. from a Latin-1 file name, become `?`) and every non-printable
 character (newline, tab, ...) becomes `_`. It is then cut to at most 48 UTF-8 bytes on a character
 boundary; the encoder warns when a name is cut. The decoder returns the stored name as is.
@@ -103,6 +110,17 @@ keystream("PrintedBck/v1/header/perm") and, for copy c in 0..2, whitened with
 keystream("PrintedBck/v1/header/white/" || byte(c)). Each copy fills a 192 x 20 module region
 (row-major, MSB first); the three copies sit side by side in the 576 x 20 header block printed
 with 8 x 8 px modules. The decoder tries each copy and finally a bitwise majority vote.
+
+Header validation (decoder, v0.1.2). The CRC only proves the header was read correctly, so
+before any value sizes an array, a decoded header is rejected (the sheet is skipped like an
+unreadable scan, other sheets are still used) unless: 150 <= dpi <= 2400, 1 <= module_px <= 64,
+8 <= sync_spacing <= 255, 4 < ecc_k < ecc_n = 255, total_sheets >= 1,
+0 <= sheet_index < total_sheets, compression in {0, 1, 2}, n_codewords >= 1, kdf_iterations >= 1
+when encrypted, chunk_length <= n_codewords * (ecc_k - 4),
+payload_size <= total_sheets * n_codewords * (ecc_k - 4) and
+chunk_offset + chunk_length <= payload_size. The grid fields must equal the grid the decoder
+computes from dpi / module_px / sync_spacing, all sheets of one file id must agree on the backup
+parameters, and decompression never produces more than original_size bytes.
 
 ## Integrity layers
 
@@ -121,5 +139,7 @@ The reference decoder reads PNG, TIFF, JPEG and other formats supported by Pillo
 and orientation. Every frame of a multi-page TIFF is treated as a separate scan (reported as
 `file.tif[0]`, `file.tif[1]`, ...). Inputs that cannot be read (missing, not an image, or larger
 than Pillow's hard pixel limit) are reported and skipped; the remaining scans are still decoded.
+The page count is read first and each page is opened separately, so a damaged page n is reported
+as `file.tif[n]` and pages n+1 ... are still read. Empty images are rejected as unreadable.
 Several scans of the same sheet are merged block by block: a block is taken from the first scan
 in which its RS decoding and CRC-32 succeed.

@@ -34,14 +34,50 @@ def compress(data: bytes, method: str = "zstd"):
     return method, out
 
 
+class DecompressError(ValueError):
+    pass
+
+
+_CHUNK = 1 << 20
+
+
 def decompress(payload: bytes, method_id: int, expected_size: int) -> bytes:
+    """Decompress payload, never producing more than expected_size bytes.
+
+    Output is produced in 1 MiB steps, so a damaged or hostile payload/header cannot make the
+    decoder allocate more than the data really expands to (and never more than expected_size).
+    Raises DecompressError for corrupt data, a wrong method or a size mismatch.
+    """
     if method_id == COMPRESSION_IDS["none"]:
         return bytes(payload)
-    if method_id == COMPRESSION_IDS["zstd"]:
-        return zstandard.ZstdDecompressor().decompress(payload, max_output_size=max(expected_size, 1))
-    if method_id == COMPRESSION_IDS["bzip2"]:
-        return bz2.decompress(payload)
-    raise ValueError(f"unknown compression id {method_id}")
+    out, total = [], 0
+    try:
+        if method_id == COMPRESSION_IDS["zstd"]:
+            with zstandard.ZstdDecompressor().stream_reader(bytes(payload)) as reader:
+                while total <= expected_size:
+                    part = reader.read(_CHUNK)
+                    if not part:
+                        break
+                    out.append(part)
+                    total += len(part)
+        elif method_id == COMPRESSION_IDS["bzip2"]:
+            dec, data = bz2.BZ2Decompressor(), bytes(payload)
+            while total <= expected_size and not dec.eof:
+                part = dec.decompress(data, max_length=_CHUNK)
+                data = b""
+                if not part and dec.needs_input:
+                    raise DecompressError("compressed data ends before the end-of-stream marker")
+                out.append(part)
+                total += len(part)
+        else:
+            raise DecompressError(f"unknown compression id {method_id}")
+    except zstandard.ZstdError as exc:
+        raise DecompressError(f"corrupt zstd data: {exc}") from exc
+    except (OSError, EOFError) as exc:
+        raise DecompressError(f"corrupt bzip2 data: {exc}") from exc
+    if total > expected_size:
+        raise DecompressError(f"data expands beyond the original size in the header ({expected_size:,} B)")
+    return b"".join(out)
 
 
 def derive_key(password: str, salt: bytes, iterations: int) -> bytes:

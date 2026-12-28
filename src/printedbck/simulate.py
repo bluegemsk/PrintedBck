@@ -33,6 +33,17 @@ def tilt_perspective(img: np.ndarray, angle_deg: float = 2.0, warp: float = 0.00
                                borderMode=cv2.BORDER_CONSTANT, borderValue=255)
 
 
+def wave(img: np.ndarray, amplitude: float = 4.0, periods: float = 1.5, phase: float = 0.0) -> np.ndarray:
+    """Smooth sideways wave (paper curl / uneven feed): row y is shifted by
+    amplitude * sin(2 pi periods y / height + phase) pixels."""
+    h, w = img.shape[:2]
+    ys = np.arange(h, dtype=np.float32)
+    shift = amplitude * np.sin(2 * np.pi * periods * ys / h + phase).astype(np.float32)
+    map_x = np.arange(w, dtype=np.float32)[None, :] - shift[:, None]
+    map_y = np.repeat(ys[:, None], w, axis=1)
+    return cv2.remap(img, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=255)
+
+
 def blur_noise(img: np.ndarray, sigma: float = 1.0, noise: float = 12.0, contrast: float = 0.75,
                brightness: float = 30.0, gradient: float = 20.0, seed: int = 2) -> np.ndarray:
     """Gaussian blur, contrast/brightness shift, uneven illumination and Gaussian noise."""

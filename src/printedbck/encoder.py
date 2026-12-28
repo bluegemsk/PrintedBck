@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as _dt
 import hashlib
 import math
+import re
 import secrets
 import struct
 import time
@@ -207,6 +208,34 @@ def encode_bytes(data: bytes, filename: str = "data.bin", **kwargs) -> EncodedBa
     return res
 
 
+def existing_sheets(out_dir, stem: str) -> list:
+    """Sheet images of an earlier run for the same input name (<stem>-sheet-NNN-of-MMM.png)."""
+    out_dir = Path(out_dir)
+    if not out_dir.is_dir():
+        return []
+    pat = re.compile(re.escape(stem) + r"-sheet-\d+-of-\d+\.png")
+    return sorted(p for p in out_dir.iterdir() if pat.fullmatch(p.name))
+
+
+def _warn_stale_sheets(out_dir: Path, stem: str, new_paths: list) -> None:
+    """Warn (never delete) when out_dir already holds sheets for the same input name."""
+    old = existing_sheets(out_dir, stem)
+    if not old:
+        return
+    new_names = {p.name for p in new_paths}
+    stale = [p.name for p in old if p.name not in new_names]
+    replaced = len(old) - len(stale)
+    if stale:
+        shown = ", ".join(stale[:5]) + (f", ... ({len(stale) - 5} more)" if len(stale) > 5 else "")
+        msg = (f"{out_dir} already contains {len(old)} sheet image(s) of an earlier backup of '{stem}'; "
+               f"{replaced} will be overwritten, {len(stale)} will remain and do NOT belong to the new "
+               f"backup: {shown}. Delete them before printing or decoding '*.png' (nothing was deleted)")
+    else:
+        msg = (f"{out_dir} already contains {len(old)} sheet image(s) of an earlier backup of '{stem}'; "
+               f"they will be overwritten by the new sheets")
+    warnings.warn(msg, UserWarning, stacklevel=3)
+
+
 def encode_file(input_path, out_dir, pdf=None, keep_images: bool = False, **kwargs) -> EncodedBackup:
     """Encode a file to <out_dir>/<name>-sheet-NNN-of-MMM.png (+ optional multi-page PDF).
 
@@ -215,8 +244,11 @@ def encode_file(input_path, out_dir, pdf=None, keep_images: bool = False, **kwar
     """
     input_path = Path(input_path)
     out_dir = Path(out_dir)
-    if not input_path.is_file():
+    # Pipes / process substitution (<(tar c dir)) are valid inputs: only reject what cannot be read.
+    if not input_path.exists():
         raise FileNotFoundError(f"input file not found: {input_path}")
+    if input_path.is_dir():
+        raise IsADirectoryError(f"input is a directory: {input_path}")
     if out_dir.exists() and not out_dir.is_dir():
         raise NotADirectoryError(f"output path is not a directory: {out_dir}")
     if pdf is not None:
@@ -225,18 +257,24 @@ def encode_file(input_path, out_dir, pdf=None, keep_images: bool = False, **kwar
             raise FileNotFoundError(f"PDF directory does not exist: {pdf.parent}")
         if pdf.is_dir():
             raise IsADirectoryError(f"PDF path is a directory: {pdf}")
+        if pdf.exists() and pdf.samefile(input_path):  # also catches links and other spellings
+            raise ValueError("the PDF output must not be the input file")
     kwargs.setdefault("filename", input_path.name)
     filename = kwargs.pop("filename")
     plan = BackupPlan(input_path.read_bytes(), filename, **kwargs)
     res = plan.result()
-    out_dir.mkdir(parents=True, exist_ok=True)
-    writer = PdfPageWriter(pdf, plan.layout.dpi) if pdf is not None else None
     stem = input_path.name.replace(" ", "_")
     width = max(3, len(str(plan.total_sheets)))
-    for sheet in plan:
-        i = sheet.header.sheet_index + 1
-        sheet.path = save_png(sheet.image, out_dir / f"{stem}-sheet-{i:0{width}d}-of-{plan.total_sheets:0{width}d}.png",
-                              plan.layout.dpi)
+    paths = [out_dir / f"{stem}-sheet-{i:0{width}d}-of-{plan.total_sheets:0{width}d}.png"
+             for i in range(1, plan.total_sheets + 1)]
+    for p in paths:
+        if p.exists() and p.samefile(input_path):
+            raise ValueError(f"sheet image {p} would overwrite the input file")
+    _warn_stale_sheets(out_dir, stem, paths)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    writer = PdfPageWriter(pdf, plan.layout.dpi) if pdf is not None else None
+    for sheet, path in zip(plan, paths):
+        sheet.path = save_png(sheet.image, path, plan.layout.dpi)
         if writer is not None:
             writer.add(sheet.image)
         if not keep_images:
