@@ -1,6 +1,7 @@
 """Decoder: scanned sheets -> geometry -> modules -> RS/CRC -> payload -> original file."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import shutil
@@ -61,13 +62,15 @@ class PageReport:
     header_copy: object = None
     header_corrected: int = 0
     seconds: float = 0.0
+    retried_blocks: int = 0        # blocks that only a retry could read: the sheet is near its limit
 
     def line(self) -> str:
+        retried = f", MARGINAL: {self.retried_blocks} blocks needed a retry" if self.retried_blocks else ""
         return (f"{self.source}: sheet {self.sheet}/{self.total}, rotation {self.rotation:.1f} deg, "
                 f"sync markers {self.markers_found}/{self.markers_total}, codewords {self.codewords}, "
                 f"corrected {self.corrected_bytes} byte errors in {self.codewords_with_errors} codewords "
                 f"(max {self.max_errors_in_codeword}/codeword), failed blocks {self.failed_blocks}, "
-                f"header copy {self.header_copy} ({self.header_corrected} fixes), {self.seconds:.2f}s")
+                f"header copy {self.header_copy} ({self.header_corrected} fixes), {self.seconds:.2f}s{retried}")
 
 
 @dataclass
@@ -398,12 +401,12 @@ def _decode_page(gray: np.ndarray, source, t0: float) -> PageDecode:
     perm_label, white_label = data_labels(lay.n_slots)
     codec = RSCodec(n - k, n)
 
-    def attempt(sigma):
+    def attempt(sigma, balanced=False):
         blur = cv2.GaussianBlur(gray, (0, 0), sigma)
         H2, fld, found, total = refine_with_markers(blur, H, lay)
         xs, ys = lay.module_centers()
         values = sample_grid(blur, H2, xs, ys, fld)
-        bits = threshold(values, lo, hi, 25).reshape(-1)[lay.data_index[:lay.n_slots * 8]]
+        bits = threshold(values, lo, hi, 101 if balanced else 25, balanced).reshape(-1)[lay.data_index[:lay.n_slots * 8]]
         slots = np.packbits(bits) ^ keystream(white_label, lay.n_slots)
         stream = slots[permutation(perm_label, lay.n_slots)]
         data, nerr, rs_ok = codec.decode(stream[:ncw * n].reshape(ncw, n))
@@ -413,8 +416,14 @@ def _decode_page(gray: np.ndarray, source, t0: float) -> PageDecode:
         return blocks, rs_ok & (got == block_crcs(hdr.sheet_index, blocks)), nerr, found, total
 
     blocks, ok, nerr, found, total = attempt(max(0.5, 0.3 * s_img))
-    if not ok.all():  # toner spread closes small gaps: retry failed blocks with less smoothing
-        blocks2, ok2, nerr2, found2, _ = attempt(max(0.3, 0.15 * s_img))
+    first_failed = int((~ok).sum())
+    half = max(0.3, 0.15 * s_img)
+    # Toner spread closes small white gaps: retry failed blocks with less smoothing, then with a
+    # threshold balanced so that half of the (whitened) modules are black.
+    for sigma, balanced in ((half, False), (half, True), (max(0.3, 0.05 * s_img), True)):
+        if ok.all():
+            break
+        blocks2, ok2, nerr2, found2, _ = attempt(sigma, balanced)
         take = ok2 & ~ok
         blocks[take], nerr[take] = blocks2[take], nerr2[take]
         ok |= ok2
@@ -425,7 +434,7 @@ def _decode_page(gray: np.ndarray, source, t0: float) -> PageDecode:
         codewords_with_errors=int((nerr > 0).sum()), corrected_bytes=int(nerr[ok].sum()),
         max_errors_in_codeword=int(nerr.max()) if ncw else 0, failed_blocks=int((~ok).sum()),
         header_copy=hinfo.get("copy"), header_corrected=int(hinfo.get("corrected", 0)),
-        seconds=time.perf_counter() - t0,
+        seconds=time.perf_counter() - t0, retried_blocks=first_failed - int((~ok).sum()),
     )
     return PageDecode(hdr, blocks, ok, rep)
 
@@ -524,19 +533,28 @@ def _write_output(out: Path, data: bytes) -> None:
         out.write_bytes(data)
         return
     target = out.resolve()  # keep symbolic links
-    fd, tmp = tempfile.mkstemp(prefix=".printedbck-", dir=target.parent)
+    if target.exists() and not os.access(target, os.W_OK):  # a rename would bypass write protection
+        raise PermissionError(errno.EACCES, "output file is write-protected", str(out))
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".printedbck-", dir=target.parent)
+    except PermissionError as exc:
+        raise PermissionError(exc.errno, "no permission to create files in the output directory",
+                              str(target.parent)) from exc
     try:
         with os.fdopen(fd, "wb") as f:
             fd = None  # owned by the file object now
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        if target.exists():
-            shutil.copymode(target, tmp)
-        else:
-            umask = os.umask(0)
-            os.umask(umask)
-            os.chmod(tmp, 0o666 & ~umask)
+        try:
+            if target.exists():
+                shutil.copymode(target, tmp)
+            else:
+                umask = os.umask(0)
+                os.umask(umask)
+                os.chmod(tmp, 0o666 & ~umask)
+        except OSError:  # file systems without Unix permissions (USB sticks, network shares)
+            pass
         os.replace(tmp, target)
     except BaseException:
         if fd is not None:  # fdopen itself failed

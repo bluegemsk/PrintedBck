@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "printedbck"
-version = "0.1.5"
+version = "0.1.6"
 description = "Cold backup of binary files on printed A4 sheets with Reed-Solomon ECC, CRC-32 and scan-robust layout"
 readme = "README.md"
 license = "MIT"

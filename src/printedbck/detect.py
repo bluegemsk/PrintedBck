@@ -243,11 +243,14 @@ def fiducial_levels(img: np.ndarray, H: np.ndarray, layout: Layout):
     return lo, hi
 
 
-def threshold(values: np.ndarray, lo: float, hi: float, window: int) -> np.ndarray:
+def threshold(values: np.ndarray, lo: float, hi: float, window: int, balanced: bool = False) -> np.ndarray:
     """Adaptive threshold: local mean clamped to the central part of [lo, hi].  1 = black."""
     win = max(3, min(window, values.shape[0] | 1, values.shape[1] | 1))
     local = cv2.blur(values, (win, win), borderType=cv2.BORDER_REFLECT)
     rng = hi - lo
+    if balanced:
+        shift = float(np.percentile(values - local, (45, 55)).mean())
+        return (values < np.clip(local + shift, lo, hi)).astype(np.uint8)
     thr = np.clip(local, lo + 0.3 * rng, lo + 0.7 * rng)
     return (values < thr).astype(np.uint8)
 

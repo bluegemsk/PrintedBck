@@ -14,7 +14,7 @@ and verifies its SHA-256.
 
 ![Sample sheet](docs/images/sample-sheet.png)
 
-**Status: v0.1.5** (see [CHANGELOG.md](CHANGELOG.md)). All tests so far use simulated scans
+**Status: v0.1.6** (see [CHANGELOG.md](CHANGELOG.md)). All tests so far use simulated scans
 (rotation, tilt, perspective, smooth wave distortion, blur, noise, uneven light, smudges, scratches, JPEG). Validation on a
 real printer and scanner is still the next step (see the [roadmap](#roadmap)).
 
@@ -214,6 +214,11 @@ Other CLI behaviour:
   written. A missing `encode -o` directory is created (including parent directories).
 * `decode -o` refuses an output file that is one of the input scans (also via a hard or symbolic
   link), and restoring into a directory never replaces an input scan, not even with `--force`.
+* A restore writes the output to a temporary file in the same directory and then replaces the
+  target in one step. An existing write-protected output file is not replaced. Permissions are
+  kept or set as usual when the file system allows it; if the file system refuses to change
+  permissions, the restored data is still saved. If the target file is hard-linked, this atomic
+  replacement updates only the target filename, and the other hard links keep the old content.
 * The encoder never overwrites its own input: `--pdf` pointing to the input file (also via a link
   or another spelling of the path) is rejected before any work. The input may be a regular file or
   a pipe (`<(tar c dir)`, FIFO); a directory is rejected.
@@ -237,6 +242,12 @@ original name: demo.json
 SHA-256      : d230b8f6ba4a82c62f57bfe7d9a6b66c7923c1e9deb1c4214f3997d1db73a775  VERIFIED
 corrected    : 3524 byte error(s) in total; 0.7s
 ```
+
+If a sheet was read only because a retry rescued some of its blocks, its line ends with
+`MARGINAL: <N> blocks needed a retry` (`PageReport.retried_blocks` in the API). The data is still
+verified, but the sheet is close to the decoder's limit: rescan at a higher resolution, or check the
+printer and toner. When testing a printer, accept it only if no retry was needed and `max` is below
+about 10 of 32 (a rough guide).
 
 If sheets are missing, the decoder names them (missing sheet(s) 2, 4 of 5); if a sheet has
 unrecoverable blocks it tells you which sheet to rescan. Several scans of the same sheet
@@ -275,7 +286,7 @@ formats Pillow can read. Every frame of a multi-page TIFF is decoded.
 |---|---|---|
 | `-o`, `--output OUTPUT` | required | output file, or an existing directory to restore under the stored file name (`OUTPUT/` with a trailing slash must be an existing directory) |
 | `--password PW` | `PRINTEDBCK_PASSWORD` or prompt | password for encrypted backups |
-| `--force` | off | overwrite an existing file when restoring into a directory (an explicit output file is overwritten, unless it is one of the input scans) |
+| `--force` | off | overwrite an existing file when restoring into a directory (an explicit output file is overwritten, unless it is one of the input scans or write-protected) |
 
 When `OUTPUT` is an existing directory, the stored name is reduced to its base name, an empty name,
 `.` or `..` becomes `restored.bin`, and an existing file is not overwritten unless `--force` is given.
@@ -331,6 +342,10 @@ See [examples/demo.py](examples/demo.py) for a complete script (API, simulated d
 
 * Flatbed, 600 DPI for reliable, **1200 DPI recommended for high-density**; grey or B/W, saved as
   PNG or TIFF (lossless). JPEG works at high quality but is not recommended.
+* Scan high-density at 1200 DPI, and do not scan any sheet below 600 DPI. In simulations,
+  high-density sheets with about 0.04 mm of toner spread were fully recovered at 1200 DPI but not
+  at 600 DPI; reliable sheets with the same spread failed at 300 and 400 DPI. Use reliable for
+  business data, and high-density only if your own printer passes a test without any `MARGINAL:` report.
 * Disable "descreen", sharpening and auto-cropping; keep the page flat (lid closed).
 * Any orientation is fine; small tilt is corrected automatically. All four corner fiducials must be visible.
 
@@ -358,7 +373,7 @@ pip install -e ".[test]"
 pytest -v -W error
 ```
 
-The suite has **209 tests**; v0.1.5 passes all of them, with no warnings even under `-W error`.
+The suite has **220 tests**; v0.1.6 passes all of them, with no warnings even under `-W error`.
 It needs the test extra (`pip install -e ".[test]"`, which also installs reedsolo as the
 reference RS codec and pypdfium2 for the PDF decode test) and runs in about 1-2 minutes (a full 600 DPI A4 sheet encodes in ~0.2 s and decodes in ~0.5-1 s
 thanks to vectorised NumPy/OpenCV code):
@@ -400,6 +415,10 @@ thanks to vectorised NumPy/OpenCV code):
   a 3 px black streak through the left or right corner fiducials, a failed write over an existing
   file from the CLI and from `decode_files()` (old content and mode kept, no temporary file left),
   writing through a symbolic link, `/dev/stdout`, and control characters in a stored file name.
+* Regression tests for every finding of the v0.1.5 test report (`tests/test_regressions_v016.py`):
+  high-density with 0.042 mm of toner spread, blur, noise and tilt at 1200 DPI, a write-protected
+  output file, file systems that refuse permission changes, the `MARGINAL:` report marker, and
+  the error message for a read-only output directory.
 
 ## Security notes
 

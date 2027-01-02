@@ -3,6 +3,35 @@
 All notable changes to PrintedBck are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.6] - 2027-01-02
+
+Fixes for findings K1-K5 of the v0.1.5 test report, with regression tests. The sheet format
+(version 1) and the rendered sheets are unchanged; older sheets decode with 0.1.6.
+
+### Fixed
+
+- **K1** High-density sheets with toner spread of about 0.04 mm, scanned at 1200 DPI, can be read
+  again even with blur and noise. If blocks still fail after the two existing reading passes, the
+  decoder tries two more passes with a balanced threshold derived from the sheet itself (smoothing
+  0.15 and 0.05 modules). Only blocks that failed before and now pass their checks are taken.
+  The previous passes are unchanged, and clean sheets take no extra time.
+- **K2** A restore no longer replaces a write-protected output file. `decode -o` and
+  `decode_files()` stop with a permission error and leave the file as it was.
+- **K3** A restore succeeds on file systems that refuse permission changes, such as some USB
+  sticks and network shares. An error while setting the permissions of the new file is ignored;
+  errors while writing or replacing the file are still reported.
+- **K4** A sheet recovered with the help of a retry is no longer reported as perfect. Its report
+  line ends with `MARGINAL: <N> blocks needed a retry`, and `PageReport.retried_blocks` holds
+  that count, because such a sheet is close to the decoder's limit.
+- **K5** If the output directory does not allow creating files, the error names that directory
+  instead of a hidden temporary file. The restore is still refused, because the file cannot be
+  replaced safely there.
+
+### Changed
+
+- Corrected the 0.1.5 changelog entry for J1: that fix covered the reliable profile and clean
+  simulated sheets, but not high-density sheets with realistic blur and noise.
+
 ## [0.1.5] - 2026-12-28
 
 Fixes for findings J1-J5 of the v0.1.4 test report, with regression tests. The sheet format
@@ -10,8 +39,10 @@ Fixes for findings J1-J5 of the v0.1.4 test report, with regression tests. The s
 
 ### Fixed
 
-- **J1** Toner spread of about one printer pixel (0.03-0.04 mm), which grows black areas and
-  narrows white gaps, no longer makes a sheet unreadable. The decoder still reads the sheet with
+- **J1** With the reliable profile and with clean simulated sheets, toner spread of about one
+  printer pixel (0.03-0.04 mm), which grows black areas and narrows white gaps, no longer makes a
+  sheet unreadable. High-density sheets with this spread and realistic blur and noise could still
+  be unreadable; this was fixed by K1 in 0.1.6. The decoder still reads the sheet with
   the usual smoothing of 0.3 modules; if any block fails, it reads the sheet again with half that
   smoothing and takes only the blocks that failed before and now pass their CRC-32. Blocks already
   recovered are kept, so the retry cannot make a sheet worse, and clean sheets take no extra time.
@@ -184,6 +215,7 @@ Fixes for findings F1-F13 of the v0.1.0 test report, plus regression tests. The 
 - Command-line interface `printedbck encode | decode | info`, Python API, tests with simulated
   scans, `examples/demo.py`, format specification and print media evaluation.
 
+[0.1.6]: https://github.com/bluegemsk/PrintedBck/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/bluegemsk/PrintedBck/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/bluegemsk/PrintedBck/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/bluegemsk/PrintedBck/compare/v0.1.2...v0.1.3
